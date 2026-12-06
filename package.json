@@ -1,0 +1,19 @@
+{
+  "name": "sky-ace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "スマホで遊べる3Dフライトシューティング（Three.js / GitHub Pages）",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node dev-server.mjs",
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
