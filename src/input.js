@@ -116,6 +116,7 @@ export class InputManager {
     this.neutralPitch = 40 * DEG;
     this.tiltEnabled = false;
     this.enabled = false;
+    this.buttons = Object.values(buttons || {}).filter(Boolean);
     this._bind(buttons);
   }
 
@@ -193,6 +194,9 @@ export class InputManager {
   }
 
   releaseAll() {
+    this.keys.clear();
+    for (const k of Object.keys(this.oneShot)) this.oneShot[k] = false;
+    for (const el of this.buttons) el.classList.remove('active');
     for (const k of Object.keys(this.hold)) this.hold[k] = false;
     this.stick.id = null;
     this.stick.dx = this.stick.dy = 0;

@@ -13,6 +13,7 @@ export class CameraRig {
     this.pos = new THREE.Vector3();
     this.shake = 0;
     this.fov = 62;
+    this.back = 30;
     this.orbitAngle = 0;
     this.orbitTarget = new THREE.Vector3();
     this.initialized = false;
@@ -29,6 +30,9 @@ export class CameraRig {
 
   snap(plane) {
     this.quat.copy(plane.quat);
+    this.back = 30;
+    this.shake = 0;
+    this.fov = this.baseFov(this.camera.aspect);
     this.initialized = false;
   }
 
@@ -76,8 +80,8 @@ export class CameraRig {
       }
       // 姿勢は少し遅れて追従（旋回時に機体が画面内で動く）
       this.quat.slerp(plane.quat, 1 - Math.exp(-dt * 7.5));
-      const back = 30 + (plane.boost ? 4 : 0);
-      _v.set(0, 6.2, back).applyQuaternion(this.quat).add(plane.pos);
+      this.back += ((plane.boost ? 34 : 30) - this.back) * (1 - Math.exp(-dt * 6));
+      _v.set(0, 6.2, this.back).applyQuaternion(this.quat).add(plane.pos);
       cam.position.copy(_v);
       if (groundAt) {
         const g = groundAt(cam.position.x, cam.position.z) + 3;

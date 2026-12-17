@@ -1,13 +1,11 @@
 // 描画環境: 空・太陽・霧・地形・海・雲（すべてプロシージャル生成）
 import * as THREE from 'three';
 import { mulberry32, clamp, smoothstep } from '../util.js';
-import { createNoise2D } from '../noise.js';
+import { createNoise2D, fbm } from '../noise.js';
 
 export const SUN_DIR = new THREE.Vector3(-0.45, 0.36, -0.82).normalize();
 export const FOG_COLOR = new THREE.Color('#a9c3d9');
-const HORIZON = new THREE.Color('#bcd3e6');
-const ZENITH = new THREE.Color('#2f6db5');
-const SUN_COLOR = new THREE.Color('#fff1d6');
+const DUSK_DIR = new THREE.Vector3(1, 0.14, -0.24).normalize();
 
 function canvasTexture(size, draw) {
   const c = document.createElement('canvas');
@@ -19,15 +17,36 @@ function canvasTexture(size, draw) {
   return tex;
 }
 
+function cirrusTexture() {
+  const noise = createNoise2D(mulberry32(29));
+  const size = 256;
+  const data = new Uint8Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const a = x * 2 * Math.PI / size, b = y * 2 * Math.PI / size;
+      const v = fbm(noise, 3 * Math.sin(a) + 5 * Math.cos(b), 4 * Math.cos(a) + 6 * Math.sin(b), 5);
+      data[y * size + x] = clamp(0.5 + v, 0, 1) * 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RedFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createSky() {
   const geo = new THREE.SphereGeometry(1, 32, 16);
   const mat = new THREE.ShaderMaterial({
     uniforms: {
-      sunDir: { value: SUN_DIR },
-      zenith: { value: ZENITH },
-      horizon: { value: HORIZON },
-      haze: { value: FOG_COLOR },
-      sunColor: { value: SUN_COLOR },
+      sunDir: { value: SUN_DIR.clone() },
+      zenith: { value: new THREE.Color() },
+      horizon: { value: new THREE.Color() },
+      haze: { value: new THREE.Color() },
+      sunColor: { value: new THREE.Color() },
+      cirrus: { value: cirrusTexture() },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -39,14 +58,18 @@ export function createSky() {
       }`,
     fragmentShader: /* glsl */ `
       uniform vec3 sunDir, zenith, horizon, haze, sunColor;
+      uniform sampler2D cirrus;
       varying vec3 vDir;
       void main() {
         vec3 d = normalize(vDir);
         float h = d.y;
-        vec3 col = mix(horizon, zenith, pow(clamp(h, 0.0, 1.0), 0.5));
-        col = mix(col, haze, smoothstep(0.02, -0.06, h));
+        vec3 col = mix(zenith, horizon, exp(-5.2 * max(0.0, h)));
+        vec2 uv = d.xz / max(0.045, h) * vec2(0.065, 0.12);
+        float veil = texture2D(cirrus, uv).r * 0.7 + texture2D(cirrus, uv * 2.7).r * 0.3;
+        col = mix(col, sunColor, smoothstep(0.53, 0.86, veil) * smoothstep(0.04, 0.22, h) * 0.42);
+        col = mix(haze, col, smoothstep(-0.03, 0.05, h));
         float s = max(dot(d, sunDir), 0.0);
-        col += sunColor * (pow(s, 1200.0) * 30.0 + pow(s, 90.0) * 0.5 + pow(s, 8.0) * 0.18);
+        col += sunColor * (smoothstep(0.99972, 0.9998, s) * 7.0 + pow(s, 500.0) * 0.85 + pow(s, 18.0) * 0.24);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -61,6 +84,21 @@ export function createSky() {
   mesh.frustumCulled = false;
   mesh.renderOrder = -10;
   return mesh;
+}
+
+export function setDaylight({ scene, lights, sky, clouds }, dusk) {
+  const u = sky.material.uniforms;
+  u.sunDir.value.copy(dusk ? DUSK_DIR : SUN_DIR);
+  u.zenith.value.set(dusk ? '#282452' : '#074caa');
+  u.horizon.value.set(dusk ? '#ff9562' : '#a8deff');
+  u.sunColor.value.set(dusk ? '#ffb574' : '#fff1d6');
+  scene.fog.color.set(dusk ? '#ca888a' : FOG_COLOR);
+  u.haze.value.copy(scene.fog.color);
+  clouds.material.uniforms.fogColor.value.copy(scene.fog.color);
+  clouds.material.uniforms.tint.value.set(dusk ? '#ffa881' : '#ffffff');
+  lights.sun.position.copy(u.sunDir.value).multiplyScalar(1000);
+  lights.sun.color.set(dusk ? '#ffab6e' : '#fff3dd');
+  lights.hemi.color.set(dusk ? '#a69edb' : '#cfe3ff');
 }
 
 export function createLights(scene) {
@@ -237,14 +275,14 @@ function cloudTexture() {
   const rand = mulberry32(3);
   return canvasTexture(128, (ctx, s) => {
     ctx.clearRect(0, 0, s, s);
-    for (let i = 0; i < 18; i++) {
-      const r = s * (0.12 + rand() * 0.16);
+    for (let i = 0; i < 42; i++) {
+      const r = s * (0.055 + rand() * 0.14);
       const a = rand() * Math.PI * 2;
-      const d = rand() * s * 0.2;
+      const d = rand() * s * 0.29;
       const x = s / 2 + Math.cos(a) * d, y = s / 2 + Math.sin(a) * d * 0.8;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, 'rgba(255,255,255,0.55)');
-      g.addColorStop(0.6, 'rgba(255,255,255,0.25)');
+      g.addColorStop(0, 'rgba(255,255,255,0.85)');
+      g.addColorStop(0.65, 'rgba(255,255,255,0.55)');
       g.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, s, s);
@@ -268,9 +306,9 @@ export function createClouds({ count = 520, seed = 9, fogNear = 6000, fogFar = 2
     const spread = 500 + rand() * 900;
     for (let i = 0; i < puffs && placed < count; i++, placed++) {
       const dx = (rand() - 0.5) * spread * 2, dz = (rand() - 0.5) * spread;
-      const dy = (rand() - 0.3) * 180;
+      const dy = (rand() - 0.3) * 430;
       offs.push(cx + dx, cy + dy, cz + dz);
-      scales.push(420 + rand() * 520);
+      scales.push(620 + rand() * 780);
       shades.push(clamp(0.78 + (dy + 60) / 400, 0.72, 1.05));
     }
   }
@@ -281,10 +319,10 @@ export function createClouds({ count = 520, seed = 9, fogNear = 6000, fogFar = 2
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       map: { value: cloudTexture() },
-      fogColor: { value: FOG_COLOR },
+      fogColor: { value: FOG_COLOR.clone() },
       fogNear: { value: fogNear },
       fogFar: { value: fogFar },
-      sunDir: { value: SUN_DIR },
+      tint: { value: new THREE.Color() },
     },
     vertexShader: /* glsl */ `
       attribute vec3 offset;
@@ -302,19 +340,19 @@ export function createClouds({ count = 520, seed = 9, fogNear = 6000, fogFar = 2
         vUv = uv;
         float d = -mv.z;
         vFog = smoothstep(fogNear, fogFar, d);
-        vNear = smoothstep(scale * 0.15, scale * 0.9, d);
+        vNear = smoothstep(scale * 0.65, scale * 2.3, d);
         vShade = shade;
       }`,
     fragmentShader: /* glsl */ `
       uniform sampler2D map;
-      uniform vec3 fogColor;
+      uniform vec3 fogColor, tint;
       varying vec2 vUv;
       varying float vFog;
       varying float vShade;
       varying float vNear;
       void main() {
         vec4 t = texture2D(map, vUv);
-        vec3 c = mix(vec3(0.72, 0.76, 0.82), vec3(1.0, 0.99, 0.97), clamp(vShade + (vUv.y - 0.5) * 0.35, 0.0, 1.0));
+        vec3 c = mix(vec3(0.16, 0.25, 0.42), tint * 1.65, smoothstep(0.32, 0.82, vUv.y + (vShade - 0.9) * 0.5));
         c = mix(c, fogColor, vFog * 0.85);
         float a = t.a * vNear * (1.0 - vFog * 0.6);
         if (a < 0.01) discard;

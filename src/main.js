@@ -2,7 +2,7 @@
 import { Game } from './game.js';
 import { createTerrain } from './terrain.js';
 import { stepFlight } from './flight.js';
-import { MISSION, formatTime } from './mission.js';
+import { MISSION, DUSK, formatTime } from './mission.js';
 import { GameView } from './render/view.js';
 import { Hud } from './hud.js';
 import { AudioManager } from './audio.js';
@@ -55,6 +55,7 @@ function boot() {
 
   let state = 'title';
   let game = null;
+  let mission = MISSION;
   let attract = true;
   let playTime = 0;
   let calibrated = false;
@@ -99,6 +100,7 @@ function boot() {
   }
 
   function onResize() {
+    input.releaseAll();
     view.resize();
     hud.resize();
     updateInsets();
@@ -111,11 +113,7 @@ function boot() {
     if (!req || document.fullscreenElement || document.webkitFullscreenElement) return;
     try {
       const p = req.call(el, { navigationUI: 'hide' });
-      if (p && p.then) {
-        p.then(() => {
-          if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {});
-        }).catch(() => {});
-      }
+      p?.catch(() => toast('全画面に切り替えられないため、通常表示で続けます'));
     } catch { /* 非対応 */ }
   }
 
@@ -137,11 +135,13 @@ function boot() {
   function openBriefing() {
     audio.init();
     audio.click();
-    $('brief-code').textContent = MISSION.code;
-    $('brief-title').textContent = MISSION.title;
+    $('brief-code').textContent = mission.code;
+    $('brief-title').textContent = mission.title;
+    $('btn-day').setAttribute('aria-pressed', mission === MISSION);
+    $('btn-dusk').setAttribute('aria-pressed', mission === DUSK);
     const list = $('brief-text');
     list.textContent = '';
-    for (const line of MISSION.briefing) {
+    for (const line of mission.briefing) {
       const li = document.createElement('li');
       li.textContent = line;
       list.appendChild(li);
@@ -174,7 +174,7 @@ function boot() {
   }
 
   function startMission() {
-    game = new Game({ seed: SEED ?? randomSeed(), terrain, autopilot: AUTOPILOT });
+    game = new Game({ seed: SEED ?? randomSeed(), terrain, autopilot: AUTOPILOT, mission });
     attract = false;
     view.setGame(game);
     view.rig.mode = 'chase';
@@ -266,6 +266,8 @@ function boot() {
   // ---------- ボタン ----------
   const on = (id, fn) => $(id).addEventListener('click', (e) => { e.preventDefault(); fn(); });
   on('btn-start', openBriefing);
+  on('btn-day', () => { mission = MISSION; openBriefing(); });
+  on('btn-dusk', () => { mission = DUSK; openBriefing(); });
   on('btn-settings', () => { audio.init(); audio.click(); openSettings('title'); });
   on('btn-howto', () => { audio.init(); audio.click(); show('howto'); });
   on('btn-howto-close', () => { audio.click(); show('title'); });
@@ -282,9 +284,9 @@ function boot() {
     e.preventDefault();
     if (input.calibrate()) hud.message('基準姿勢をリセット', undefined, 1.2);
   });
-  $('btn-dismiss-rotate').addEventListener('click', () => body.classList.add('portrait-ok'));
 
   window.addEventListener('keydown', (e) => {
+    if (e.repeat || (e.target instanceof HTMLButtonElement && e.code === 'Enter')) return;
     if (state === 'pause' && (e.code === 'Escape' || e.code === 'KeyP')) resume();
     else if (state === 'title' && e.code === 'Enter') openBriefing();
     else if (state === 'briefing' && e.code === 'Enter') sortie();
@@ -351,7 +353,6 @@ function boot() {
   }
 
   let last = performance.now();
-  const portraitMq = window.matchMedia('(orientation: portrait) and (pointer: coarse)');
   function frame(now) {
     requestAnimationFrame(frame);
     const rawMs = now - last;
@@ -362,9 +363,6 @@ function boot() {
     if (state === 'play') {
       if (input.consume('pause')) {
         pause();
-      } else if (portraitMq.matches && !body.classList.contains('portrait-ok')) {
-        // 横向きにするまで待機（#rotate を表示中）
-        input.releaseAll();
       } else {
         playTime += dt;
         if (input.consume('missile')) game.requestMissile();
@@ -393,11 +391,11 @@ function boot() {
     if (attract && game.ended) startAttract();
 
     if (!paused) view.update(dt, { orbit: false });
+    if (!paused && rawMs < 250) view.adapt(rawMs);
     view.render();
     const showHud = !attract && (state === 'play' || state === 'pause');
     hud.draw(showHud ? game : null, view, paused ? 0 : dt, { paused, cockpit: view.rig.mode === 'cockpit' });
     audio.update(dt, game, { active: !attract && state === 'play' });
-    if (!paused && rawMs < 250) view.adapt(rawMs);
   }
 
   applyMode();
