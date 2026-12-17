@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const SCHEMES = {
-  player: { body: '#7f8fa3', belly: '#a7b3c0', accent: '#2d3e55', tail: '#33506f', glass: '#1d2a35' },
+  player: { body: '#d0e1ee', belly: '#a7b3c0', accent: '#244a78', tail: '#245bb0', glass: '#175979' },
   fighter: { body: '#5c5f5c', belly: '#7c7f7a', accent: '#3b3e3b', tail: '#4a4d48', glass: '#151b20' },
   ace: { body: '#26272b', belly: '#3a3b40', accent: '#121214', tail: '#a01818', glass: '#0d1014' },
 };
@@ -66,6 +66,20 @@ function buildJet(kind) {
   const wing = plate([[0, -1.8], [6.2, 2.9], [6.4, 3.7], [1.3, 4.2], [-1.3, 4.2], [-6.4, 3.7], [-6.2, 2.9]], 0.22);
   wing.translate(0, -0.15, 0);
   parts.push(part(wing, s.body));
+  if (kind === 'player') {
+    for (const side of [-1, 1]) {
+      const stripe = (points, color) => {
+        const band = plate(points.map(([x, z]) => [side * x, z]), 0.04);
+        parts.push(part(band, color));
+      };
+      stripe([[1, -0.98], [6.18, 2.95], [6.32, 3.64], [4.7, 3.8], [1, 0.3]], s.tail);
+      stripe([[1, 0.55], [4.4, 3.82], [3.65, 3.91], [1, 1.22]], '#ff9526');
+      const cap = new THREE.BoxGeometry(0.19, 0.36, 0.94);
+      cap.rotateZ(-side * 0.32);
+      cap.translate(side * 2.12, 3.7, 7.83);
+      parts.push(part(cap, '#ff9f29'));
+    }
+  }
   // カナード風のストレーキ
   const strake = plate([[0, -5.2], [1.2, -1.6], [-1.2, -1.6]], 0.12);
   parts.push(part(strake, s.body));

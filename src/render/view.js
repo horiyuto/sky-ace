@@ -1,6 +1,6 @@
 // シミュレーション状態を Three.js のシーンに反映する
 import * as THREE from 'three';
-import { createSky, createLights, createTerrainMesh, createSea, createClouds, FOG_COLOR } from './env.js';
+import { createSky, createLights, createTerrainMesh, createSea, createClouds, FOG_COLOR, setDaylight } from './env.js';
 import { createJet, setBurner, createMissileMesh } from './models.js';
 import { Effects } from './effects.js';
 import { CameraRig } from './camera.js';
@@ -35,7 +35,8 @@ export class GameView {
     this.rig = new CameraRig(this.camera);
 
     const aniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    this.scene.add(createSky());
+    this.sky = createSky();
+    this.scene.add(this.sky);
     this.lights = createLights(this.scene);
     this.terrainMesh = createTerrainMesh(terrain, aniso);
     this.scene.add(this.terrainMesh);
@@ -63,6 +64,7 @@ export class GameView {
     this.missileObjs.clear();
     this.effects.clear();
     this.game = game;
+    setDaylight(this, game.mission.dusk);
     this.rig.snap(game.player);
     this.rig.orbitTarget.copy(game.player.pos);
   }

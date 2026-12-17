@@ -131,9 +131,9 @@ export class AudioManager {
     s.stop(t + dur + 0.05);
   }
 
-  blip(freq, dur = 0.08, gain = 0.15, type = 'sine') {
+  blip(freq, dur = 0.08, gain = 0.15, type = 'sine', delay = 0) {
     const ctx = this.ctx;
-    const t = ctx.currentTime;
+    const t = ctx.currentTime + delay;
     const o = ctx.createOscillator();
     o.type = type;
     o.frequency.value = freq;
@@ -156,6 +156,17 @@ export class AudioManager {
     let gunPlayed = 0;
     for (const e of events) {
       switch (e.type) {
+        case 'wave':
+          if (e.index > 0) {
+            this.blip(523, 0.22, 0.12, 'triangle');
+            this.blip(784, 0.32, 0.14, 'triangle', 0.12);
+          }
+          break;
+        case 'missionEnd': {
+          const notes = e.success ? [392, 523, 659, 784, 1047] : [392, 330, 262, 196];
+          notes.forEach((hz, i) => this.blip(hz, 0.8, 0.16, 'triangle', 0.16 * i));
+          break;
+        }
         case 'gun':
           if (e.plane === p) {
             if (gunPlayed++ < 2) this.burst({ dur: 0.07, gain: 0.32, type: 'bandpass', f0: 1100, f1: 500, q: 1.2 });

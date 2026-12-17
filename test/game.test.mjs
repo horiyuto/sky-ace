@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Vector3 } from 'three';
 import { Game, DT, OUT_OF_AREA_LIMIT } from '../src/game.js';
 import { createTerrain } from '../src/terrain.js';
-import { rankFor } from '../src/mission.js';
+import { DUSK, rankFor } from '../src/mission.js';
 
 const terrain = createTerrain({ seed: 7 });
 
@@ -22,6 +22,19 @@ test('自動操縦で全機撃墜するとミッション成功になる', () =>
   assert.ok(['S', 'A', 'B', 'C'].includes(r.rank));
   assert.ok(r.score > 0);
   assert.ok(r.missilesUsed > 0);
+});
+
+test('薄暮迎撃は3波を完了して成功し、再挑戦は最初の2機から始まる', () => {
+  const g = new Game({ seed: 1, terrain, mission: DUSK, autopilot: true, invulnerable: true });
+  const result = runUntilEnd(g);
+  assert.equal(result.success, true);
+  assert.deepEqual(g.waveSpawned.map(w => w.length), [2, 3, 3]);
+  assert.equal(result.kills, 8);
+  assert.ok(result.time < 420);
+  g.reset();
+  assert.equal(g.enemies.length, 2);
+  assert.equal(g.waveIndex, 0);
+  assert.equal(g.kills, 0);
 });
 
 test('撃墜されるとミッション失敗になり、結果が出る', () => {

@@ -7,7 +7,8 @@ import { formatTime } from './mission.js';
 import { OUT_OF_AREA_LIMIT } from './game.js';
 
 const GREEN = '#7dffa6';
-const GREEN_DIM = 'rgba(125,255,166,0.55)';
+const GREEN_DIM = 'rgba(154,255,205,0.78)';
+const PANEL = 'rgba(4,22,40,0.76)';
 const RED = '#ff4a3d';
 const AMBER = '#ffc23a';
 const MONO = '"SFMono-Regular", ui-monospace, Menlo, Consolas, monospace';
@@ -51,6 +52,7 @@ export class Hud {
     this.canvas.width = Math.round(this.W * dpr);
     this.canvas.height = Math.round(this.H * dpr);
     this.u = Math.max(0.7, Math.min(this.W, this.H) / 400);
+    this.portrait = this.W <= this.H;
   }
 
   reset() {
@@ -102,8 +104,12 @@ export class Hud {
     const c = this.ctx;
     c.textAlign = align;
     c.textBaseline = base;
-    c.fillStyle = 'rgba(0,0,0,0.55)';
-    c.fillText(str, x + 1, y + 1);
+    c.save();
+    c.lineJoin = 'round';
+    c.lineWidth = Math.max(2, 1.6 * this.u);
+    c.strokeStyle = 'rgba(4,20,35,0.72)';
+    c.strokeText(str, x, y);
+    c.restore();
     c.fillStyle = color;
     c.fillText(str, x, y);
   }
@@ -259,7 +265,7 @@ export class Hud {
     const { W, H, u } = this;
     const p = game.player;
     const cx = W / 2, cy = H / 2;
-    const off = Math.min(W * 0.3, 190 * u);
+    const off = this.portrait ? W * 0.41 : Math.min(W * 0.3, 190 * u);
     const spd = Math.round(p.speed * 3.6);
     const alt = Math.round(p.pos.y);
     this.setFont(13 * u);
@@ -267,12 +273,13 @@ export class Hud {
     this.drawTape(cx - off, cy, spd, 100, -1);
     this.drawTape(cx + off, cy, alt, 500, 1);
     this.setFont(9 * u);
-    this.text('SPEED', cx - off, cy - 62 * u, GREEN_DIM);
-    this.text('ALT', cx + off, cy - 62 * u, GREEN_DIM);
+    const labelY = cy - (this.portrait ? 21 : 62) * u;
+    this.text('SPEED', cx - off, labelY, GREEN_DIM);
+    this.text('ALT', cx + off, labelY, GREEN_DIM);
     const gTxt = `${p.g.toFixed(1)}G`;
-    this.text(gTxt, cx - off, cy + 62 * u, p.g > 7 ? AMBER : GREEN_DIM);
+    if (!this.portrait) this.text(gTxt, cx - off, cy + 62 * u, p.g > 7 ? AMBER : GREEN_DIM);
     const throttle = p.boost ? 'BOOST' : p.brake ? 'BRAKE' : 'MIL';
-    this.text(throttle, cx - off, cy + 76 * u, p.boost ? AMBER : GREEN_DIM);
+    this.text(throttle, cx - off, cy + (this.portrait ? 22 : 76) * u, p.boost ? AMBER : GREEN_DIM);
     void c;
   }
 
@@ -280,6 +287,14 @@ export class Hud {
     const c = this.ctx;
     const u = this.u;
     const h = 50 * u;
+    this.setFont(13 * u);
+    const bw = 50 * u, bh = 20 * u;
+    c.fillStyle = PANEL;
+    c.fillRect(x - bw / 2, y - bh / 2, bw, bh);
+    this.stroke(GREEN, 1.4);
+    c.strokeRect(x - bw / 2, y - bh / 2, bw, bh);
+    this.text(String(value), x, y + 1, GREEN);
+    if (this.portrait) return;
     const ppu = h / (step * 2.2); // 1 単位あたりのピクセル
     this.stroke(GREEN_DIM, 1.2);
     this.line(x + side * 26 * u, y - h, x + side * 26 * u, y + h);
@@ -293,21 +308,13 @@ export class Hud {
       this.line(x + side * 26 * u, ty, x + side * (26 * u + tl), ty);
       if (major && Math.abs(ty - y) > 10 * u && v >= 0) this.text(String(Math.round(v)), x + side * 46 * u, ty, GREEN_DIM);
     }
-    // 現在値の箱
-    this.setFont(13 * u);
-    const bw = 50 * u, bh = 18 * u;
-    c.fillStyle = 'rgba(0,20,10,0.35)';
-    c.fillRect(x - bw / 2, y - bh / 2, bw, bh);
-    this.stroke(GREEN, 1.4);
-    c.strokeRect(x - bw / 2, y - bh / 2, bw, bh);
-    this.text(String(value), x, y + 1, GREEN);
   }
 
   drawHeading(game) {
     const c = this.ctx;
     const { W, u } = this;
     const hdg = ((Math.atan2(_f.x, -_f.z) * 57.2958) + 360) % 360;
-    const cx = W / 2, y = 18 * u;
+    const cx = W / 2, y = this.insets.t + 18 * u;
     const width = Math.min(W * 0.36, 200 * u);
     const ppd = width / 60;
     this.stroke(GREEN_DIM, 1.2);
@@ -342,13 +349,23 @@ export class Hud {
         if (isT) this.drawOffscreenArrow(view, e, bx, by, st.locked);
         continue;
       }
-      const s = (isT ? 13 : 10) * u;
+      const s = (isT ? 13 : 7) * u;
       const col = isT && st.locked ? RED : e.kind === 'ace' ? AMBER : GREEN;
+      c.beginPath();
+      for (const dx of [-1, 1]) {
+        for (const dy of [-1, 1]) {
+          c.moveTo(_p1.x + dx * s * 0.35, _p1.y + dy * s);
+          c.lineTo(_p1.x + dx * s, _p1.y + dy * s);
+          c.lineTo(_p1.x + dx * s, _p1.y + dy * s * 0.35);
+        }
+      }
+      this.stroke(PANEL, isT ? 4 : 3);
+      c.stroke();
       this.stroke(col, isT ? 2 : 1.3);
-      c.strokeRect(_p1.x - s, _p1.y - s, s * 2, s * 2);
-      this.setFont(8.5 * u, true, '600');
+      c.stroke();
+      this.setFont(10 * u, true, '600');
       const label = e.kind === 'ace' ? 'ACE' : 'TGT';
-      if (isT || dist < 4000) {
+      if (isT || (!this.portrait && dist < 4000)) {
         this.text(`${label} ${dist < 1000 ? Math.round(dist) + 'm' : (dist / 1000).toFixed(1) + 'km'}`, _p1.x, _p1.y + s + 9 * u, col);
       }
       if (isT) {
@@ -448,7 +465,7 @@ export class Hud {
     const r = 50 * u;
     const cx = 12 * u + r + this.insets.l, cy = 12 * u + r + this.insets.t;
     const range = 6000;
-    c.fillStyle = 'rgba(0,25,12,0.45)';
+    c.fillStyle = PANEL;
     c.beginPath();
     c.arc(cx, cy, r, 0, Math.PI * 2);
     c.fill();
@@ -457,6 +474,14 @@ export class Hud {
     c.beginPath();
     c.arc(cx, cy, r / 2, 0, Math.PI * 2);
     c.stroke();
+    this.stroke('rgba(146,235,255,0.28)', 1);
+    this.line(cx - r, cy, cx + r, cy);
+    this.line(cx, cy - r, cx, cy + r);
+    c.fillStyle = 'rgba(100,240,210,0.12)';
+    c.beginPath();
+    c.moveTo(cx, cy);
+    c.arc(cx, cy, r, -2.1, -1.04);
+    c.fill();
     _h.copy(_f).setY(0);
     if (_h.lengthSq() < 1e-4) _h.set(0, 0, -1);
     _h.normalize();
@@ -521,13 +546,16 @@ export class Hud {
 
   drawStatus(game) {
     const c = this.ctx;
-    const { W, H, u } = this;
+    const { W, H } = this;
+    const u = this.touch && !this.portrait ? Math.min(this.u, W / 800) : this.u;
     const p = game.player;
     const w = game.weapons;
-    const y = H - 16 * u - this.insets.b;
+    const y = this.portrait ? this.statusY() : H - 17 * u - this.insets.b;
     const cx = W / 2;
-    this.setFont(11 * u, true, '700');
-    this.text(`GUN ${w.gunAmmo}`, cx - 120 * u, y, w.gunAmmo > 0 ? GREEN : RED);
+    c.fillStyle = PANEL;
+    c.fillRect(cx - 190 * u, y - 13 * u, 380 * u, 26 * u);
+    this.setFont(12 * u, true, '700');
+    this.text(`GUN ${w.gunAmmo}`, cx - 133 * u, y, w.gunAmmo > 0 ? GREEN : RED);
     this.text(`MSL ${w.missiles}`, cx - 30 * u, y, w.missiles > 0 ? GREEN : RED);
     // パイロンの装填状態
     for (let i = 0; i < 2; i++) {
@@ -551,11 +579,15 @@ export class Hud {
     this.text(`${Math.round(hp * 100)}%`, cx + 88 * u + bw + 18 * u, y, col);
   }
 
+  statusY() {
+    return this.insets.t + Math.max(132 * this.u, 60 * this.u + 61);
+  }
+
   drawWarnings(game, blink) {
     const c = this.ctx;
     const { W, H, u } = this;
     const p = game.player;
-    let y = H * 0.25;
+    let y = this.portrait ? Math.max(H * 0.25, this.statusY() + 76 * u) : H * 0.19;
     if (game.incoming.length) {
       if (blink) {
         this.setFont(18 * u, true, '800');
@@ -593,17 +625,22 @@ export class Hud {
     this.text(`TIME ${formatTime(remain)}`, x, t + 16 * u, remain < 60 ? AMBER : GREEN, 'right');
     this.text(`SCORE ${String(game.score).padStart(5, '0')}`, x, t + 31 * u, GREEN, 'right');
     const total = game.mission.waves.reduce((n, w) => n + w.enemies.length, 0);
-    this.text(`撃墜 ${game.kills}/${total}`, x, t + 46 * u, GREEN, 'right');
+    this.text(`W${game.waveIndex + 1}/${game.mission.waves.length}  撃墜 ${game.kills}/${total}`, x, t + 46 * u, GREEN, 'right');
   }
 
   drawMessages(dt) {
     const { W, H, u } = this;
-    let y = H * 0.36;
+    let y = this.portrait ? Math.max(this.statusY() + 76 * u, H * 0.31) : H * 0.26;
     for (const m of this.messages) {
       m.t += dt;
       const a = m.t < 0.15 ? m.t / 0.15 : Math.max(0, 1 - (m.t - m.dur * 0.6) / (m.dur * 0.4));
       this.ctx.globalAlpha = Math.min(1, a);
-      this.setFont((m.big ? 20 : 15) * u, !m.big, '800');
+      this.setFont((m.big ? 17 : 14) * u, !m.big, '800');
+      const half = this.ctx.measureText(m.text).width / 2 + 18 * u;
+      this.ctx.fillStyle = PANEL;
+      this.ctx.fillRect(W / 2 - half, y - 12 * u, half * 2, 24 * u);
+      this.ctx.fillStyle = m.color;
+      for (const x of [W / 2 - half, W / 2 + half]) this.ctx.fillRect(x, y - 12 * u, 2 * u, 24 * u);
       this.text(m.text, W / 2, y, m.color);
       y -= 24 * u;
     }
@@ -625,17 +662,23 @@ export class Hud {
     const a = Math.min(1, r.t * 4);
     const c = this.ctx;
     c.globalAlpha = a;
-    this.setFont(12 * u, false, '600');
+    this.setFont((this.portrait ? 13 : 12) * u, false, '600');
     const str = `${r.who}：${r.text}`;
-    const maxW = W * (this.touch ? 0.6 : 0.9);
-    const tw = Math.min(c.measureText(str).width, maxW);
-    const y = H - 40 * u - this.insets.b;
-    c.fillStyle = 'rgba(0,0,0,0.45)';
-    c.fillRect(W / 2 - tw / 2 - 10 * u, y - 11 * u, tw + 20 * u, 22 * u);
+    const maxW = W * (this.touch && !this.portrait ? 0.55 : 0.88);
+    const lines = [str];
+    if (c.measureText(str).width > maxW) {
+      const stop = str.indexOf('。') + 1;
+      const split = stop > str.length * 0.3 && stop < str.length * 0.7 ? stop : Math.ceil(str.length / 2);
+      lines.splice(0, 1, str.slice(0, split), str.slice(split));
+    }
+    const tw = Math.min(Math.max(...lines.map(line => c.measureText(line).width)), maxW);
+    const y = this.portrait ? this.statusY() + 34 * u : H - (lines.length === 2 ? 58 : 46) * u - this.insets.b;
+    c.fillStyle = PANEL;
+    c.fillRect(W / 2 - tw / 2 - 10 * u, y - 12 * u, tw + 20 * u, (6 + lines.length * 18) * u);
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     c.fillStyle = '#ffffff';
-    c.fillText(str, W / 2, y, maxW);
+    lines.forEach((line, i) => c.fillText(line, W / 2, y + i * 18 * u, maxW));
     c.globalAlpha = 1;
   }
 }
