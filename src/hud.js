@@ -74,6 +74,9 @@ export class Hud {
         case 'radio':
           this.radioQueue.push({ who: e.who, text: e.text });
           break;
+        case 'wave':
+          if (e.index > 0) this.message(e.index === game.mission.waves.length - 1 ? '最終波 接近' : `第${e.index + 1}波 接近`, GREEN, 2.2, true);
+          break;
         case 'hit':
           if (e.player) this.damageFlash = Math.min(1, this.damageFlash + (e.kind === 'missile' ? 1 : 0.18));
           else if (e.byPlayer && e.kind === 'missile') this.message('HIT', GREEN, 1.2);
