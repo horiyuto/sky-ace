@@ -84,10 +84,11 @@ const SETTINGS_KEY = 'sky-ace-settings';
 
 export function loadSettings() {
   const isTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
-  const def = { mode: 'stick', invert: false, quality: 'auto', sound: true, assist: true, isTouch };
+  const def = { mode: 'stick', invert: false, quality: 'auto', sound: true, musicVolume: 'normal', assist: true, isTouch };
   try {
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-    return { ...def, ...s, isTouch };
+    const musicVolume = ['off', 'low', 'normal', 'high'].includes(s?.musicVolume) ? s.musicVolume : def.musicVolume;
+    return { ...def, ...s, musicVolume, isTouch };
   } catch {
     return def;
   }

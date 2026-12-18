@@ -81,6 +81,8 @@
   #briefing h2 { font-size: 22px; margin-top: 4px; }
   #brief-text { margin: 0; padding-left: 1.2em; line-height: 1.75; font-size: 15px; }
   #brief-control { margin-top: 12px; font-size: 13px; color: var(--amber); }
+  .record { margin: 8px 0 0; font-size: 13px; color: #c8dcec; }
+  .record[data-improved="true"] { color: #ffd84a; font-weight: 800; }
 
   .howto h3 { margin: 14px 0 6px; font-size: 15px; color: var(--hud); }
   .howto table { border-collapse: collapse; width: 100%; font-size: 14px; }
@@ -95,6 +97,7 @@
   .seg button { background: transparent; color: #e9f4ff; border: none; padding: 8px 12px; font-size: 14px; cursor: pointer; }
   .seg button + button { border-left: 1px solid rgba(125, 255, 166, 0.3); }
   .seg button.on, .seg button[aria-pressed="true"] { background: var(--hud); color: #04140a; font-weight: 800; }
+  #music-volume button { padding-inline: 8px; }
   #briefing .seg { margin-bottom: 16px; }
   #briefing .seg button { flex: 1; padding: 12px 4px; cursor: pointer; }
   #tilt-note { font-size: 12px; color: var(--amber); margin-top: 6px; }
@@ -241,6 +244,7 @@
     <div class="code" id="brief-code"></div>
     <h2 id="brief-title"></h2>
     <ul id="brief-text"></ul>
+    <p class="record" id="brief-best"></p>
     <div id="brief-control"></div>
     <div class="btns">
       <button class="btn" id="btn-sortie">出撃する</button>
@@ -270,8 +274,15 @@
       <div class="seg"><button data-set="quality" data-val="low">低</button><button data-set="quality" data-val="auto">自動</button><button data-set="quality" data-val="high">高</button></div>
     </div>
     <div class="row">
-      <div class="label">サウンド</div>
-      <div class="seg"><button data-set="sound" data-val="true">オン</button><button data-set="sound" data-val="false">オフ</button></div>
+      <div class="label" id="sound-label">サウンド<small>効果音とBGMをまとめて消音</small></div>
+      <div class="seg" role="group" aria-labelledby="sound-label"><button data-set="sound" data-val="true">オン</button><button data-set="sound" data-val="false">オフ</button></div>
+    </div>
+    <div class="row">
+      <div class="label" id="music-label">BGM音量</div>
+      <div class="seg" id="music-volume" role="group" aria-labelledby="music-label">
+        <button data-set="musicVolume" data-val="off">切</button><button data-set="musicVolume" data-val="low">小</button>
+        <button data-set="musicVolume" data-val="normal">標準</button><button data-set="musicVolume" data-val="high">大</button>
+      </div>
     </div>
     <div class="btns"><button class="btn" id="btn-settings-close">閉じる</button></div>
   </div>
@@ -332,6 +343,7 @@
       <dt>スコア</dt><dd id="r-score">-</dd>
     </dl>
     <div class="rank-row"><span>RANK</span><span id="r-rank">-</span></div>
+    <p class="record" id="r-best"></p>
     <div class="btns">
       <button class="btn" id="btn-again">再挑戦</button>
       <button class="btn sub" id="btn-result-title">タイトルへ</button>

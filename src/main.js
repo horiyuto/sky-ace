@@ -2,7 +2,8 @@
 import { Game } from './game.js';
 import { createTerrain } from './terrain.js';
 import { stepFlight } from './flight.js';
-import { MISSION, DUSK, formatTime } from './mission.js';
+import { MISSION, DUSK, formatTime, rankFor } from './mission.js';
+import { createRecords } from './records.js';
 import { GameView } from './render/view.js';
 import { Hud } from './hud.js';
 import { AudioManager } from './audio.js';
@@ -12,9 +13,12 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const DEBUG = params.get('debug');
 const AUTOPILOT = params.get('autopilot') === '1';
+const RECORD_ELIGIBLE = !AUTOPILOT && DEBUG !== 'win' && DEBUG !== 'lose';
 const SEED = params.has('seed') ? Number(params.get('seed')) : null;
 const SCREENS = ['title', 'settings', 'howto', 'briefing', 'pause', 'result'];
 const randomSeed = () => (Math.random() * 0x7fffffff) >>> 0;
+const points = (score) => `${score.toLocaleString('ja-JP')} pt`;
+const bestLabel = (score) => score ? `${points(score)}（RANK ${rankFor(score, true)}）` : '未記録';
 
 function boot() {
   const settings = loadSettings();
@@ -34,8 +38,8 @@ function boot() {
   }
   const hud = new Hud($('hud'));
   hud.touch = settings.isTouch;
-  const audio = new AudioManager();
-  audio.enabled = settings.sound;
+  const audio = new AudioManager({ enabled: settings.sound, musicVolume: settings.musicVolume });
+  const records = createRecords();
   const input = new InputManager({
     root: body,
     stickZone: $('stick-zone'),
@@ -74,6 +78,7 @@ function boot() {
     body.dataset.state = s;
     input.enabled = s === 'play';
     if (s !== 'play') input.releaseAll();
+    audio.setPlaying(s === 'play');
   }
 
   function applyMode() {
@@ -146,6 +151,7 @@ function boot() {
       li.textContent = line;
       list.appendChild(li);
     }
+    $('brief-best').textContent = `自己ベスト：${bestLabel(records.best(mission))}`;
     $('brief-control').textContent = settings.isTouch
       ? settings.mode === 'tilt'
         ? '操作: 傾き操作（出撃時の構え方が基準になります）'
@@ -175,6 +181,7 @@ function boot() {
 
   function startMission() {
     game = new Game({ seed: SEED ?? randomSeed(), terrain, autopilot: AUTOPILOT, mission });
+    audio.startSortie(game.mission);
     attract = false;
     view.setGame(game);
     view.rig.mode = 'chase';
@@ -197,7 +204,8 @@ function boot() {
 
   function resume() {
     if (state !== 'pause') return;
-    audio.resume();
+    if (audio.ctx) audio.resume();
+    else audio.init();
     show(null);
     setState('play');
   }
@@ -214,6 +222,15 @@ function boot() {
     $('r-score').textContent = String(r.score);
     $('r-rank').textContent = r.rank;
     $('r-rank').dataset.rank = r.rank;
+    const record = records.submit(game.mission, r, RECORD_ELIGIBLE);
+    const best = $('r-best');
+    best.dataset.improved = record.improved;
+    if (record.improved) {
+      const heading = record.previous ? `自己ベスト更新！ +${points(record.best - record.previous)}` : '初クリア・自己ベスト登録！';
+      best.textContent = `${heading} ／ ${points(record.best)}${record.saved ? '' : '（今回の起動中のみ）'}`;
+    } else {
+      best.textContent = `自己ベスト：${bestLabel(record.best)}${RECORD_ELIGIBLE ? '' : '（記録対象外のプレイ）'}`;
+    }
     setState('result');
     show('result');
   }
@@ -222,7 +239,9 @@ function boot() {
   function refreshSettings() {
     for (const el of document.querySelectorAll('[data-set]')) {
       const key = el.dataset.set;
-      el.classList.toggle('on', String(settings[key]) === el.dataset.val);
+      const selected = String(settings[key]) === el.dataset.val;
+      el.classList.toggle('on', selected);
+      el.setAttribute('aria-pressed', selected);
     }
     $('tilt-note').hidden = settings.isTouch;
   }
@@ -236,6 +255,8 @@ function boot() {
       settings[key] = val;
       saveSettings(settings);
       audio.init();
+      if (key === 'sound') audio.setEnabled(val);
+      if (key === 'musicVolume') audio.setMusicVolume(val);
       audio.click();
       if (key === 'mode') {
         applyMode();
@@ -246,7 +267,6 @@ function boot() {
           });
         }
       }
-      if (key === 'sound') audio.setEnabled(val);
       if (key === 'quality' && val !== prevQuality) toast('画質の変更は再読み込み後に反映されます');
       refreshSettings();
     });
@@ -263,6 +283,13 @@ function boot() {
     show(settingsReturn);
   }
 
+  function retry() {
+    audio.init();
+    audio.click();
+    enterFullscreen();
+    startMission();
+  }
+
   // ---------- ボタン ----------
   const on = (id, fn) => $(id).addEventListener('click', (e) => { e.preventDefault(); fn(); });
   on('btn-start', openBriefing);
@@ -275,10 +302,10 @@ function boot() {
   on('btn-sortie', sortie);
   on('btn-brief-back', () => { audio.click(); setState('title'); show('title'); });
   on('btn-resume', () => { audio.click(); resume(); });
-  on('btn-retry', () => { audio.click(); enterFullscreen(); startMission(); });
+  on('btn-retry', retry);
   on('btn-pause-settings', () => { audio.click(); openSettings('pause'); });
   on('btn-quit', () => { audio.click(); toTitle(); });
-  on('btn-again', () => { audio.click(); enterFullscreen(); startMission(); });
+  on('btn-again', retry);
   on('btn-result-title', () => { audio.click(); toTitle(); });
   $('btn-recal').addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -290,8 +317,13 @@ function boot() {
     if (state === 'pause' && (e.code === 'Escape' || e.code === 'KeyP')) resume();
     else if (state === 'title' && e.code === 'Enter') openBriefing();
     else if (state === 'briefing' && e.code === 'Enter') sortie();
-    else if (state === 'result' && e.code === 'Enter') startMission();
+    else if (state === 'result' && e.code === 'Enter') retry();
   });
+  function unlockAudio(e) {
+    if (e.isTrusted && state === 'play' && audio.ctx?.state !== 'running') audio.init();
+  }
+  window.addEventListener('keydown', unlockAudio, true);
+  window.addEventListener('pointerdown', unlockAudio, true);
   window.addEventListener('resize', onResize);
   window.addEventListener('orientationchange', () => setTimeout(onResize, 200));
   document.addEventListener('visibilitychange', () => {
@@ -395,7 +427,7 @@ function boot() {
     view.render();
     const showHud = !attract && (state === 'play' || state === 'pause');
     hud.draw(showHud ? game : null, view, paused ? 0 : dt, { paused, cockpit: view.rig.mode === 'cockpit' });
-    audio.update(dt, game, { active: !attract && state === 'play' });
+    audio.update(dt, game);
   }
 
   applyMode();
