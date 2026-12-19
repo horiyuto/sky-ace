@@ -3,7 +3,7 @@ import { makeRng, clamp } from './util.js';
 import { createRail } from './rail.js';
 import { STAGES, rankFor } from './stage.js';
 import {
-  KINDS, createEnemy, moveEnemy, moveRocket, updateEnemyFire, createBoss, stepBoss, norm3, pos,
+  KINDS, createEnemy, moveEnemy, moveRocket, moveBallistic, updateEnemyFire, createBoss, stepBoss, norm3, pos,
 } from './enemies.js';
 
 export const DT = 1 / 60;
@@ -19,6 +19,8 @@ export const LOCKON = { max: 6, angle: 0.17, range: 980, interval: 0.09, cooldow
 export const ROLL = { duration: 0.55, cooldown: 0.7, dash: 90 };
 export const CHAIN_WINDOW = 2.2;
 export const DAMAGE = { crash: 15, beam: 18 };
+/** ビームの当たり判定: point は狙った点からの距離、wall は高さの差 */
+export const BEAM = { point: 7, wall: 5.5 };
 
 export class Game {
   constructor({ seed = 1, stage = STAGES[0], autopilot = null, invulnerable = false, fromBoss = false } = {}) {
@@ -96,7 +98,7 @@ export class Game {
 
   addEnemy(e) {
     this.enemies.push(e);
-    if (e.kind !== 'rocket') this.spawned++;
+    if (!e.hazard && !e.minion) this.spawned++;
     return e;
   }
 
@@ -141,6 +143,7 @@ export class Game {
     this.updatePlayer(dt, c);
     this.runScript();
     this.updatePending(dt);
+    this.updateObstacles();
     this.updateEnemies(dt);
     this.updateShots(dt);
     this.updateMissiles(dt);
@@ -303,6 +306,25 @@ export class Game {
     this.pending = this.pending.filter((q) => q.t > 0);
   }
 
+  /**
+   * 動く障害物の状態。火柱（geyser）は自機が近づくと地面が光り、目の前で噴き上がる。
+   * レーザーフェンス（laser）は amp を指定すると上下に往復する。
+   */
+  updateObstacles() {
+    const p = this.player;
+    for (const o of this.obstacles) {
+      if (o.type === 'geyser') {
+        const ds = o.s - p.s;
+        const was = o.state;
+        o.state = ds > o.warn ? 'idle' : ds > o.fire ? 'warn' : ds > -90 ? 'on' : 'done';
+        o.on = o.state === 'on';
+        if (o.on && was !== 'on' && was !== undefined) this.emit('geyser', { at: { s: o.s, x: o.x, y: 0 } });
+      } else if (o.type === 'laser') {
+        o.cy = laserY(o, this.time);
+      }
+    }
+  }
+
   updateEnemies(dt) {
     const p = this.player;
     if (this.boss) stepBoss(this, this.boss, dt);
@@ -316,6 +338,7 @@ export class Game {
       }
       if (e.boss) { /* 位置は stepBoss で更新済み */ }
       else if (e.mode === 'rocket') moveRocket(this, e, dt);
+      else if (e.mode === 'ballistic') moveBallistic(this, e, dt);
       else moveEnemy(this, e, dt);
       if (e.removed) continue;
       updateEnemyFire(this, e, dt);
@@ -328,11 +351,13 @@ export class Game {
     if (this.enemies.length > 80) this.enemies = this.enemies.filter((e) => !e.removed);
   }
 
-  /** 弾が障害物に当たったか */
+  /** 弾が障害物に当たったか（光の柱・レーザーは弾を止めない） */
   obstacleHit(s, x, y, r = 0) {
     for (const o of this.obstacles) {
+      if (o.type === 'laser' || o.type === 'geyser') continue;
       const ds = s - o.s;
-      if (ds > 40 || ds < -40) continue;
+      const reach = 40 + (o.type === 'rock' ? o.r : 0);
+      if (ds > reach || ds < -reach) continue;
       if (collideObstacle(o, ds, x, y, r)) return o;
     }
     return null;
@@ -457,7 +482,7 @@ export class Game {
       this.maxChain = Math.max(this.maxChain, this.chain);
       gained = e.score * (e.big ? 1 : Math.min(this.chain, 8));
       this.score += gained;
-      if (e.kind !== 'rocket') this.kills++;
+      if (!e.hazard && !e.minion) this.kills++;
     }
     this.emit('kill', { enemy: e, kind: e.kind, at: pos(e), chain: this.chain, gained, big: e.big });
     if (e.drop) {
@@ -473,7 +498,7 @@ export class Game {
     b.alive = false;
     for (const part of b.parts) part.alive = false;
     for (const s of this.enemyShots) s.dead = true;
-    for (const e of this.enemies) if (e.alive && e.kind === 'rocket') this.killEnemy(e, 'crash-self');
+    for (const e of this.enemies) if (e.alive && (e.hazard || e.minion)) this.killEnemy(e, 'crash-self');
     this.beams.length = 0;
     this.phase = 'clear';
     this.endTimer = 5;
@@ -513,9 +538,11 @@ export class Game {
       const active = bm.t > bm.warn && bm.t < bm.warn + bm.dur;
       if (active && !bm.fired) {
         bm.fired = true;
-        this.emit('beam', {});
+        this.emit('beam', { shape: bm.shape });
       }
-      if (active && !bm.hit && p.alive && Math.hypot(p.x - bm.tx, p.y - bm.ty) < 7) {
+      // 点を狙うビームは近づいた位置で、横一文字のレーザーは高さだけで当たる
+      const inside = bm.shape === 'h' ? Math.abs(p.y - bm.ty) < BEAM.wall : Math.hypot(p.x - bm.tx, p.y - bm.ty) < BEAM.point;
+      if (active && !bm.hit && p.alive && inside) {
         bm.hit = true;
         this.hurt(DAMAGE.beam, 'beam', p);
       }
@@ -544,7 +571,8 @@ export class Game {
     }
     for (const o of this.obstacles) {
       const ds = p.s - o.s;
-      if (ds > 30 || ds < -30) continue;
+      const reach = 30 + (o.type === 'rock' ? o.r : 0);
+      if (ds > reach || ds < -reach) continue;
       if (collideObstacle(o, ds, p.x, p.y, PLAYER.radius * (o.type === 'gate' ? 0.6 : 1))) {
         if (this.hurt(DAMAGE.crash, 'crash', p, 1.0)) {
           // 障害物から押し出す
@@ -553,6 +581,13 @@ export class Game {
             p.vy += Math.sign(o.gy - p.y) * 50;
           } else if (o.type === 'arch') {
             p.vy += (p.y < (o.y0 + o.y1) / 2 ? -1 : 1) * 70;
+          } else if (o.type === 'laser') {
+            p.vy += (p.y < o.cy ? -1 : 1) * 70;
+          } else if (o.type === 'rock') {
+            const dx = p.x - o.x, dy = p.y - o.y;
+            const l = Math.hypot(dx, dy) || 1;
+            p.vx += (dx / l) * 80;
+            p.vy += (dy / l) * 60;
           } else {
             p.vx += (p.x < o.x ? -1 : 1) * 80;
           }
@@ -663,6 +698,11 @@ export class Game {
   }
 }
 
+/** レーザーフェンスの今の高さ */
+export function laserY(o, time) {
+  return o.y + (o.amp || 0) * Math.sin((o.w || 1) * time + (o.ph || 0));
+}
+
 /** 障害物との当たり判定（ds = 対象の s − 障害物の s） */
 export function collideObstacle(o, ds, x, y, r) {
   switch (o.type) {
@@ -674,13 +714,22 @@ export function collideObstacle(o, ds, x, y, r) {
       return Math.abs(ds) < o.d / 2 + r && y + r > o.y0 && y - r < o.y1;
     case 'gate':
       return Math.abs(ds) < o.d / 2 + r && !(Math.abs(x - o.gx) < o.gw / 2 - r && Math.abs(y - o.gy) < o.gh / 2 - r);
+    case 'rock': {
+      const dx = x - o.x, dy = y - o.y, R = o.r + r;
+      return ds * ds + dx * dx + dy * dy < R * R;
+    }
+    case 'geyser':
+      return o.on === true && y - r < o.top && ds * ds + (x - o.x) * (x - o.x) < (o.r + r) * (o.r + r);
+    case 'laser':
+      return Math.abs(ds) < o.d / 2 + r && Math.abs(y - (o.cy ?? o.y)) < o.h / 2 + r;
     default:
       return false;
   }
 }
 
 function bossHullHit(boss, b) {
-  const ds = (b.s - boss.s) / 26, dx = (b.x - boss.x) / 40, dy = (b.y - boss.y) / 9;
+  const [hs, hx, hy] = boss.hull;
+  const ds = (b.s - boss.s) / hs, dx = (b.x - boss.x) / hx, dy = (b.y - boss.y) / hy;
   return ds * ds + dx * dx + dy * dy < 1;
 }
 

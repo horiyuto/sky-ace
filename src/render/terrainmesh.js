@@ -90,9 +90,23 @@ const PALETTE = {
   concrete: C('#6d727b'),
   concreteDark: C('#4f535b'),
   marking: C('#d9a43a'),
+  granite: C('#7b8189'),
+  graniteDark: C('#565b65'),
+  asphalt: C('#23262d'),
+  asphaltLight: C('#2e3139'),
+  embank: C('#4a4d55'),
+  basalt: C('#1f1b1a'),
+  basaltWarm: C('#3b2923'),
+  scoria: C('#5c2a1d'),
+  ash: C('#4d4541'),
+  sulfur: C('#8f7d3c'),
 };
 
-function terrainMaterial(anisotropy) {
+// 溶岩の照り返し（線形の RGB）
+const LAVA_GLOW = [1.0, 0.3, 0.05];
+
+/** glow: 頂点ごとの発光（rgb）と、都市の地面の印（a: 街灯と車線を描く） */
+function terrainMaterial(anisotropy, glow = false) {
   const map = rockTexture();
   map.anisotropy = anisotropy;
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map, bumpMap: map, bumpScale: 2.2 });
@@ -105,8 +119,28 @@ function terrainMaterial(anisotropy) {
         diffuseColor.rgb *= mix(0.5, 1.12, rock1) * mix(0.78, 1.1, rock2);
       #endif
     `);
+    if (!glow) return;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 glow;\nvarying vec4 vGlow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = glow;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec4 vGlow;')
+      .replace('#include <emissivemap_fragment>', /* glsl */ `
+        #include <emissivemap_fragment>
+        totalEmissiveRadiance += vGlow.rgb;
+        if (vGlow.a > 0.01) {
+          // 都市の大通り: 歩道の街灯が 40m ごとに路面を照らし、車線の破線がうっすら光る
+          vec2 st = vMapUv * 26.0;
+          float ax = abs(st.x);
+          float ls = mod(st.y, 40.0) - 20.0;
+          float lx = ax - 66.0;
+          float pool = exp(-(ls * ls + lx * lx) / 110.0);
+          float lane = (1.0 - smoothstep(0.25, 0.55, abs(mod(ax, 18.0) - 9.0))) * step(ax, 50.0) * step(0.0, sin(st.y * 0.26));
+          totalEmissiveRadiance += vGlow.a * (vec3(1.0, 0.6, 0.28) * pool * 0.8 + vec3(0.55, 0.55, 0.5) * lane * 0.14);
+        }
+      `);
   };
-  mat.customProgramCacheKey = () => 'rail-terrain-v2';
+  mat.customProgramCacheKey = () => (glow ? 'rail-terrain-v3-glow' : 'rail-terrain-v2');
   return mat;
 }
 
@@ -162,13 +196,13 @@ export function terrainIndex(rows, cols, steps = TERRAIN_LOD.map((l) => l.step))
  * detail: 'high' | 'medium' | 'low'
  * 地形の高さはレール座標で決まっているので、ボス戦が長引いても地面が途切れない。
  */
-export function createRailTerrain(terrain, rail, { detail = 'high', anisotropy = 4 } = {}) {
+export function createRailTerrain(terrain, rail, { detail = 'high', anisotropy = 4, glow = false } = {}) {
   const ROWS = TERRAIN_DETAIL[detail].rows;
   const us = terrainColumns(detail);
   const nc = us.length;
   const center = us.indexOf(0) >= 0 ? us.indexOf(0) : Math.floor(nc / 2);
   const nz = createNoise2D(mulberry32(5));
-  const mat = terrainMaterial(anisotropy);
+  const mat = terrainMaterial(anisotropy, glow);
   const group = new THREE.Group();
   const chunks = new Map();
   const frame = { pos: new THREE.Vector3(), fwd: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3() };
@@ -185,6 +219,24 @@ export function createRailTerrain(terrain, rail, { detail = 'high', anisotropy =
   function colorFor(zone, s, x, h, slope) {
     const v = nz(s / 700, x / 700);
     const w = nz(s / 90, x / 90);
+    if (zone.type === 'peaks') {
+      // 雲の上に出た峰: 青みがかった岩と雪
+      tmp.copy(PALETTE.granite).lerp(PALETTE.graniteDark, smoothstep(-0.3, 0.5, v + w * 0.3));
+      tmp.lerp(PALETTE.darkRock, smoothstep(1.3, 2.4, slope) * 0.5);
+      return tmp.lerp(PALETTE.snow, smoothstep(20, 150, h + v * 50) * (1 - smoothstep(0.8, 1.6, slope)));
+    }
+    if (zone.type === 'city') {
+      if (h < 4.5) return tmp.copy(PALETTE.embank).multiplyScalar(0.8 + w * 0.08);
+      return tmp.copy(Math.abs(x) < 58 ? PALETTE.asphalt : PALETTE.asphaltLight).multiplyScalar(0.92 + w * 0.08);
+    }
+    if (zone.type === 'magma' || zone.type === 'caldera') {
+      // 黒い玄武岩。崖は赤茶の地層、ところどころ硫黄で黄ばむ
+      if (h < 8) return tmp.copy(PALETTE.basalt).lerp(PALETTE.basaltWarm, smoothstep(-0.2, 0.5, w));
+      const layer = Math.floor((h + v * 18 + w * 5) / 23) % 3;
+      tmp.copy(layer === 0 ? PALETTE.basalt : layer === 1 ? PALETTE.scoria : PALETTE.ash);
+      tmp.lerp(PALETTE.basaltWarm, smoothstep(0.4, 1.4, slope) * 0.3);
+      return tmp.lerp(PALETTE.sulfur, smoothstep(0.55, 0.8, w + v * 0.3) * (1 - smoothstep(0.3, 0.9, slope)) * 0.45);
+    }
     if (h < 0.5) return tmp.copy(PALETTE.shallow).lerp(PALETTE.sand, smoothstep(-40, 0, h));
     if (zone.type === 'canyon') {
       if (h < 8) return tmp.copy(PALETTE.canyonFloor).lerp(PALETTE.wetSand, 1 - smoothstep(0.5, 4, h));
@@ -224,6 +276,7 @@ export function createRailTerrain(terrain, rail, { detail = 'high', anisotropy =
     const nrm = new Float32Array(n * 3);
     const col = new Float32Array(n * 3);
     const uv = new Float32Array(n * 2);
+    const glw = glow ? new Float32Array(n * 4) : null;
     const arc = new Float32Array(nc);
     const N = new THREE.Vector3();
     for (let j = 0; j < ROWS; j++) {
@@ -255,6 +308,15 @@ export function createRailTerrain(terrain, rail, { detail = 'high', anisotropy =
         col[k * 3] = c.r * shade; col[k * 3 + 1] = c.g * shade; col[k * 3 + 2] = c.b * shade;
         uv[k * 2] = arc[i] / 26;
         uv[k * 2 + 1] = s / 26;
+        if (glw) {
+          if (zone.type === 'magma' || zone.type === 'caldera') {
+            // 溶岩に接する岩のふちが赤く焼ける
+            const e = h > -1 ? (1 - smoothstep(0.3, 3.5, h)) * 1.2 : 0;
+            glw[k * 4] = LAVA_GLOW[0] * e; glw[k * 4 + 1] = LAVA_GLOW[1] * e; glw[k * 4 + 2] = LAVA_GLOW[2] * e;
+          } else if (zone.type === 'city' && h > 4.5 && Math.abs(x) < 100) {
+            glw[k * 4 + 3] = 1;
+          }
+        }
       }
       if (j % 4 === 3) yield;
     }
@@ -263,6 +325,7 @@ export function createRailTerrain(terrain, rail, { detail = 'high', anisotropy =
     geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    if (glw) geo.setAttribute('glow', new THREE.BufferAttribute(glw, 4));
     geo.setIndex(new THREE.BufferAttribute(indexTemplate.slice(), 1));
     geo.computeBoundingSphere();
     const mesh = new THREE.Mesh(geo, mat);

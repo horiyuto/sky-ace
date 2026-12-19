@@ -324,6 +324,50 @@ export class Effects {
     this.fire.emit(pos.x, pos.y, pos.z, 0, 0, 0, 0.05, 2.5, 4, 1, 0.85, 0.5, 1, 0);
   }
 
+  /** 溶岩の噴き上がり（噴石の打ち上げ・火柱の始まり・溶岩への落下）: 火の粉が飛び散り、黒い煙が上がる */
+  eruption(pos, size = 1) {
+    const n = Math.round((this.low ? 7 : 14) * size);
+    for (let i = 0; i < n; i++) {
+      const th = Math.random() * Math.PI * 2, sp = rnd(5, 20) * size;
+      this.fire.emit(pos.x, pos.y, pos.z, Math.cos(th) * sp, rnd(25, 65) * size, Math.sin(th) * sp,
+        rnd(0.45, 0.9), 4 * size, rnd(12, 24) * size, 1, rnd(0.35, 0.6), 0.1, 1, 1.2, -38);
+    }
+    const m = Math.round((this.low ? 2 : 5) * size);
+    for (let i = 0; i < m; i++) {
+      const g = rnd(0.08, 0.15);
+      this.smoke.emit(pos.x + rnd(-4, 4), pos.y + rnd(0, 6), pos.z + rnd(-4, 4), rnd(-4, 4), rnd(10, 22) * size, rnd(-4, 4),
+        rnd(1.4, 2.4), 8 * size, rnd(30, 46) * size, g, g * 0.9, g * 0.85, 0.6, 0.7, 4);
+    }
+  }
+
+  /** 噴石の尾: 火の粉と黒い煙 */
+  bombTrail(prev, pos) {
+    const dx = pos.x - prev.x, dy = pos.y - prev.y, dz = pos.z - prev.z;
+    const n = Math.min(6, Math.max(1, Math.floor(Math.hypot(dx, dy, dz) / (this.low ? 14 : 8))));
+    for (let i = 0; i < n; i++) {
+      const t = (i + Math.random()) / n;
+      const g = rnd(0.12, 0.2);
+      this.smoke.emit(prev.x + dx * t, prev.y + dy * t, prev.z + dz * t, rnd(-1, 1), rnd(0, 2), rnd(-1, 1),
+        rnd(1.2, 1.9), 3, rnd(12, 18), g, g * 0.85, g * 0.8, 0.5, 0.4, 1.5);
+    }
+    this.fire.emit(pos.x, pos.y, pos.z, rnd(-3, 3), rnd(-3, 3), rnd(-3, 3), rnd(0.2, 0.35), 6, 3, 1, 0.55, 0.15, 1, 1);
+  }
+
+  /** 噴き上がっている火柱のまわりに舞う炎 */
+  flame(pos, r, height) {
+    const y = pos.y + Math.random() * height * 0.8;
+    const th = Math.random() * Math.PI * 2;
+    this.fire.emit(pos.x + Math.cos(th) * r * 0.6, y, pos.z + Math.sin(th) * r * 0.6, Math.cos(th) * 4, rnd(30, 60), Math.sin(th) * 4,
+      rnd(0.35, 0.6), r * 1.1, r * 2.2, 1, rnd(0.4, 0.65), 0.12, 0.9, 1.5, 0);
+  }
+
+  /** 煙突の煙（ボス）: 火の粉まじりの黒煙 */
+  stackSmoke(pos) {
+    const g = rnd(0.07, 0.13);
+    this.smoke.emit(pos.x, pos.y, pos.z, rnd(-3, 3), rnd(14, 22), rnd(-3, 3), rnd(1.6, 2.6), 6, rnd(24, 36), g, g * 0.85, g * 0.8, 0.7, 0.5, 3);
+    if (Math.random() < 0.5) this.fire.emit(pos.x, pos.y, pos.z, rnd(-4, 4), rnd(18, 30), rnd(-4, 4), rnd(0.3, 0.5), 3, 6, 1, 0.5, 0.12, 1, 1);
+  }
+
   updateTracers(bullets) {
     const p = this.tracerPos.array, c = this.tracerCol.array;
     let n = 0;

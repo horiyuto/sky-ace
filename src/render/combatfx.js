@@ -132,6 +132,24 @@ export class CombatFx {
       this.beams.push(m);
     }
 
+    // 横一文字のレーザー（ボス）: 通り道の幅いっぱいに広がる光の板。予告中は細い線と、危ない高さの薄い帯
+    const wallGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.walls = [];
+    for (let i = 0; i < 2; i++) {
+      const g = new THREE.Group();
+      for (const [color, side] of [['#ff2a4a', THREE.DoubleSide], ['#ff6a88', THREE.FrontSide]]) {
+        const m = new THREE.Mesh(wallGeo, new THREE.MeshBasicMaterial({
+          color, transparent: true, opacity: 0.1, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side,
+        }));
+        m.frustumCulled = false;
+        m.renderOrder = 11;
+        g.add(m);
+      }
+      g.visible = false;
+      scene.add(g);
+      this.walls.push(g);
+    }
+
     // 撃墜時の衝撃波リング
     const ringGeo = new THREE.RingGeometry(0.82, 1, 32);
     this.rings = [];
@@ -200,7 +218,7 @@ export class CombatFx {
     this.orbs.geometry.setDrawRange(0, n);
   }
 
-  /** list: { from, to (ワールド), active, warnT } */
+  /** list: { from, to (ワールド), active } */
   updateBeams(list, time) {
     this.beams.forEach((m, i) => {
       const b = list[i];
@@ -214,6 +232,28 @@ export class CombatFx {
       m.scale.set(r, r, len);
       m.material.opacity = b.active ? 0.85 : 0.6;
       m.material.color.set(b.active ? '#ff6a4a' : '#ff2a1a');
+    });
+  }
+
+  /** 横一文字のレーザー。list: { center (ワールド), quat (レールの向き), len, half (当たる高さの幅), active } */
+  updateWalls(list, time) {
+    this.walls.forEach((g, i) => {
+      const w = list[i];
+      if (!w) { g.visible = false; return; }
+      g.visible = true;
+      g.position.copy(w.center);
+      g.quaternion.copy(w.quat);
+      const [band, core] = g.children;
+      band.scale.set(240, w.half * 2, w.len);
+      if (w.active) {
+        core.scale.set(240, 2.2 + Math.sin(time * 40) * 0.5, w.len);
+        core.material.opacity = 0.95;
+        band.material.opacity = 0.16;
+      } else {
+        core.scale.set(240, 0.35, w.len);
+        core.material.opacity = Math.floor(time * 12) % 2 ? 0.9 : 0.35;
+        band.material.opacity = 0.045 + 0.03 * Math.sin(time * 20);
+      }
     });
   }
 
@@ -268,6 +308,7 @@ export class CombatFx {
     this.bolts.count = 0;
     this.orbs.geometry.setDrawRange(0, 0);
     for (const m of this.beams) m.visible = false;
+    for (const g of this.walls) g.visible = false;
     for (const m of this.rings) m.visible = false;
     for (const d of this.dust) d.init = false;
   }

@@ -47,6 +47,37 @@ export function noticeText(id, { touch = false, mode = 'stick', autoFire = false
       return 'コアの装甲が開いた！ 中心を狙え';
     case 'checkpoint':
       return 'ボス戦から再開';
+    // ステージ3〜6
+    case 'clouds':
+      return '雲海の下から敵が浮かび上がってくる';
+    case 'peaks':
+      return '雲を突き抜ける岩峰。ぶつからないように';
+    case 'rocks':
+      return '浮かぶ岩は壊せない。すき間を抜けろ';
+    case 'city':
+      return '夜の都市へ。ビル街の上空を抜けろ';
+    case 'rooftop':
+      return 'ビルの屋上に砲台。上を飛び越えながら撃て';
+    case 'laser':
+      return 'レーザーの柵。上か下のすき間をくぐれ';
+    case 'laserMove':
+      return '上下に動くレーザー。タイミングを見て抜けろ';
+    case 'bridge':
+      return '連絡橋。上か下をくぐり抜けろ';
+    case 'volcano':
+      return '火山地帯へ。溶岩に注意して進め';
+    case 'bombs':
+      return '噴石が降ってくる！ 撃ち落とすか、よけろ';
+    case 'geyser':
+      return '地面が赤く光ったら火柱。その場所を避けろ';
+    case 'space':
+      return '宇宙へ。最後の要塞を目指せ';
+    case 'asteroids':
+      return '小惑星帯。小さい岩は撃てば砕ける';
+    case 'walls':
+      return '横に走るレーザー！ 上下に動いてかわせ';
+    case 'launch':
+      return '艦載機が発進！ 撃ち落とせ';
     default:
       return '';
   }
@@ -90,12 +121,15 @@ export class Hud {
     this.lockPulse = 0;
     this.endBanner = null;
     this.intro = null;
+    this.preview = false;
+    this.told = new Set(); // ボス戦の初めての攻撃だけ説明する
   }
 
-  /** ステージ開始時のタイトル表示 */
-  startStage(stage, { fromBoss = false } = {}) {
+  /** ステージ開始時のタイトル表示（preview: 未解放の面のお試し。記録されないことを表示する） */
+  startStage(stage, { fromBoss = false, preview = false } = {}) {
     this.reset();
     this.intro = { title: stage.title, t: 0, fromBoss };
+    this.preview = preview;
   }
 
   notice(text, dur = 3.4, color = WHITE) {
@@ -118,8 +152,17 @@ export class Hud {
           break;
         case 'bossWarning':
           this.banner = { kind: 'warning', t: 0, dur: 3.6 };
-          this.notice(noticeText('boss', this), 4.2, AMBER);
+          this.notice(game.stage.boss.warn || noticeText('boss', this), 4.2, AMBER);
           break;
+        case 'wallWarn':
+        case 'launch': {
+          const id = e.type === 'wallWarn' ? 'walls' : 'launch';
+          if (!this.told.has(id) && !this.noticeNow) {
+            this.told.add(id);
+            this.notice(noticeText(id, this), 2.6, AMBER);
+          }
+          break;
+        }
         case 'kill':
           if (e.gained > 0) {
             const chain = e.chain >= 2 && !e.big ? ` ×${Math.min(e.chain, 8)}` : '';
@@ -377,18 +420,42 @@ export class Hud {
     }
   }
 
-  /** ボスのビーム予告: 当たる位置に赤い円 */
+  /** ボスのビーム予告: 当たる位置に赤い円。横一文字のレーザーは、その高さに画面の端から端まで赤い線 */
   drawBeams(game, view) {
     const c = this.ctx;
     const u = this.u;
     const p = game.player;
     for (const bm of game.beams) {
+      const warn = bm.t < bm.warn;
+      const blink = Math.floor(this.time * 10) % 2 === 0;
+      if (bm.shape === 'h') {
+        // 自機の少し前の、狙われた高さの線（左右は画面の外まで）
+        view.projectRail(p.s + 40, -400, bm.ty, _a);
+        view.projectRail(p.s + 40, 400, bm.ty, _b);
+        if (_a.behind || _b.behind) continue;
+        c.save();
+        c.strokeStyle = warn ? (blink ? RED : AMBER) : 'rgba(255,120,90,0.9)';
+        c.lineWidth = (warn ? 3 : 6) * u;
+        c.setLineDash(warn ? [16 * u, 10 * u] : []);
+        c.lineDashOffset = -this.time * 60 * u;
+        c.beginPath();
+        c.moveTo(_a.x, _a.y);
+        c.lineTo(_b.x, _b.y);
+        c.stroke();
+        c.restore();
+        if (warn) {
+          this.setFont(18 * u, false, '900');
+          const y = _a.y + ((_b.y - _a.y) * (this.W * 0.06 - _a.x)) / (_b.x - _a.x || 1);
+          const y2 = _a.y + ((_b.y - _a.y) * (this.W * 0.94 - _a.x)) / (_b.x - _a.x || 1);
+          this.text('!', this.W * 0.06, y - 14 * u, RED);
+          this.text('!', this.W * 0.94, y2 - 14 * u, RED);
+        }
+        continue;
+      }
       view.projectRail(p.s, bm.tx, bm.ty, _c);
       view.projectRail(p.s, bm.tx + 7, bm.ty, _b);
       if (_c.behind) continue;
       const R = Math.max(14 * u, Math.hypot(_b.x - _c.x, _b.y - _c.y));
-      const warn = bm.t < bm.warn;
-      const blink = Math.floor(this.time * 10) % 2 === 0;
       c.strokeStyle = warn ? (blink ? RED : AMBER) : 'rgba(255,120,90,0.9)';
       c.lineWidth = 3 * u;
       c.beginPath();
@@ -477,7 +544,7 @@ export class Hud {
       const max = parts.reduce((a, e) => a + e.maxHp, 0);
       const cur = parts.reduce((a, e) => a + Math.max(0, e.hp), 0);
       this.setFont(11 * u, true, '800');
-      this.text(big.phase === 'core' ? 'FORTRESS — CORE' : 'FORTRESS', cx, y, RED);
+      this.text(big.phase === 'core' ? `${big.label} — CORE` : big.label, cx, y, RED);
       this.bar(cx - w / 2, y + 9 * u, w, 7 * u, cur / max, RED);
       return;
     }
@@ -495,6 +562,10 @@ export class Hud {
     c.beginPath();
     c.arc(cx - w / 2 + w * game.progress, y + 11 * u, 3.5 * u, 0, Math.PI * 2);
     c.fill();
+    if (this.preview) {
+      this.setFont(10 * u, false, '800');
+      this.text('PREVIEW（記録されません）', cx, y + 26 * u, AMBER);
+    }
   }
 
   drawNotice(dt) {

@@ -2,6 +2,22 @@
 import { clamp } from './util.js';
 import { PLAYER } from './game.js';
 
+const MID_Y = (PLAYER.minY + PLAYER.maxY) / 2;
+
+/** 球（岩）や横一文字の帯から離れる目標。範囲内で今の位置から近い逃げ道を選ぶ */
+function escapeSphere(p, o, margin) {
+  const R = o.r + margin;
+  const options = [
+    [o.x - R, p.y], [o.x + R, p.y], [p.x, o.y - R], [p.x, o.y + R],
+  ].filter(([x, y]) => x >= PLAYER.minX && x <= PLAYER.maxX && y >= PLAYER.minY && y <= PLAYER.maxY);
+  let best = null, bestD = Infinity;
+  for (const [x, y] of options) {
+    const d = Math.hypot(x - p.x, y - p.y);
+    if (d < bestD) { bestD = d; best = [x, y]; }
+  }
+  return best;
+}
+
 export function createAutopilot({ skill = 1 } = {}) {
   let lockT = 1.5;
   let holding = 0;
@@ -15,12 +31,21 @@ export function createAutopilot({ skill = 1 } = {}) {
     let nearest = Infinity;
     for (const o of game.obstacles) {
       const ds = o.s - p.s;
-      if (ds < -12 || ds > look || ds > nearest) continue;
+      const reach = o.type === 'rock' ? o.r : 0;
+      if (ds < -12 - reach || ds > look + reach || ds > nearest) continue;
       let ax = null, ay = null;
       if (o.type === 'gate') {
         ax = o.gx; ay = o.gy;
       } else if (o.type === 'arch') {
         ay = o.y0 - PLAYER.minY > 22 ? (o.y0 + PLAYER.minY) / 2 : (o.y1 + PLAYER.maxY) / 2;
+      } else if (o.type === 'laser') {
+        const ly = o.cy ?? o.y;
+        if (Math.abs(p.y - ly) < 20) ay = ly > MID_Y ? ly - 22 : ly + 22;
+      } else if (o.type === 'rock') {
+        if (Math.abs(p.x - o.x) < o.r + 13 && Math.abs(p.y - o.y) < o.r + 13) {
+          const to = escapeSphere(p, o, 15);
+          if (to) [ax, ay] = to;
+        }
       } else {
         const half = (o.r ?? o.w / 2) + 15;
         if (Math.abs(p.x - o.x) < half && p.y - 8 < o.top) {
@@ -34,9 +59,15 @@ export function createAutopilot({ skill = 1 } = {}) {
       urgent = true;
     }
 
-    // ボスのビームの射線から離れる
+    // ボスのビームの射線から離れる（横一文字のレーザーは上下へ）
     for (const bm of game.beams) {
-      if (Math.hypot(p.x - bm.tx, p.y - bm.ty) < 16) {
+      if (bm.shape === 'h') {
+        if (Math.abs(p.y - bm.ty) < 15) {
+          ty = bm.ty + (p.y >= bm.ty ? 22 : -22);
+          if (ty > PLAYER.maxY || ty < PLAYER.minY) ty = bm.ty + (p.y >= bm.ty ? -22 : 22);
+          urgent = true;
+        }
+      } else if (Math.hypot(p.x - bm.tx, p.y - bm.ty) < 16) {
         tx = bm.tx + (p.x >= bm.tx ? 24 : -24);
         if (tx > PLAYER.maxX || tx < PLAYER.minX) tx = bm.tx + (p.x >= bm.tx ? -24 : 24);
         urgent = true;
