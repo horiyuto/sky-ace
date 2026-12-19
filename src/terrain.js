@@ -1,4 +1,4 @@
-// 地形: レール座標 (s, x) の高さ。区間（海・峡谷・基地）ごとの形をなめらかにつなぐ。
+// 地形: レール座標 (s, x) の高さ。区間（海・峡谷・基地・雲海・都市・溶岩・火口・宇宙）ごとの形をなめらかにつなぐ。
 // 自機の通り道（|x| が小さい範囲）は常に低く保ち、地形は景色として流れていく。
 import { mulberry32, smoothstep } from './util.js';
 import { createNoise2D, fbm } from './noise.js';
@@ -40,6 +40,37 @@ export function createStageTerrain(stage, { seed = 7 } = {}) {
         const wall = smoothstep(w, w + 140, ax);
         return ground + wall * (120 + ridged(s, x) * 200);
       }
+      case 'peaks': {
+        // 雲海: 山はほとんど雲（高さ0の面）の下。ところどころの峰だけが雲を突き抜ける
+        const reach = smoothstep(220, 900, ax);
+        const lump = fbm(n3, s / 1300, x / 1300, 4) * 0.5 + 0.5;
+        return -150 + reach * (Math.pow(smoothstep(0.35, 0.95, lump), 1.5) * 950 + ridged(s, x) * 170);
+      }
+      case 'city': {
+        // 夜の都市: 平らな地面（ビルは描画側で建てる）。width > 0 なら中央に川が流れる
+        if (z.width > 0) {
+          const w = z.width + n2(s / 600, 2.3) * 20;
+          return -22 + smoothstep(w, w + 24, ax) * 27;
+        }
+        return 5;
+      }
+      case 'magma': {
+        // 溶岩の平原: 高さ0の面が溶岩。冷えた溶岩の島と、両側の黒い岩場、遠くの火山
+        const w = z.width + n2(s / 800, 3.3) * 40;
+        const crust = Math.min(6, Math.max(0, n3(s / 140, x / 140) + 0.15) * 15 - 8);
+        const bank = smoothstep(w, w + 160, ax) * (50 + ridged(s, x) * 230);
+        const cone = smoothstep(w + 450, w + 1150, ax) * Math.pow(fbm(n1, s / 2200, x / 2200, 3) * 0.5 + 0.5, 2) * 900;
+        return crust + bank + cone;
+      }
+      case 'caldera': {
+        // 火口: 溶岩の底と、切り立った火口壁
+        const w = z.width + n2(s / 700, 5.1) * 30;
+        const floor = Math.min(5, Math.max(0, n3(s / 110, x / 110) + 0.1) * 12 - 7);
+        const wall = smoothstep(w, w + 60, ax);
+        return floor + wall * (190 + ridged(s, x) * 300 + n3(s / 260, x / 260) * 40);
+      }
+      case 'void':
+        return -900;
       default: {
         const islands = fbm(n3, s / 1100, x / 1100, 4) * 0.5 + 0.5;
         const reach = smoothstep(420, 1150, ax);

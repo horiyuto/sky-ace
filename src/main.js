@@ -1,8 +1,9 @@
 // エントリポイント: 画面遷移・メインループ・入力/描画/音のつなぎ込み
 import { Game } from './game.js';
-import { STAGES, formatTime } from './stage.js';
+import { STAGES, formatTime, rankFor } from './stage.js';
 import { createAutopilot } from './autopilot.js';
 import { createRecords } from './records.js';
+import { createProgress } from './progress.js';
 import { GameView } from './render/view.js';
 import { Hud } from './hud.js';
 import { AudioManager } from './audio.js';
@@ -12,10 +13,13 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const DEBUG = params.get('debug');
 const AUTOPILOT = params.get('autopilot') === '1';
+// 自動操縦やデバッグでのクリアは、記録にも解放にも数えない
 const RECORD_ELIGIBLE = !AUTOPILOT && DEBUG !== 'win' && DEBUG !== 'lose';
 const SEED = params.has('seed') ? Number(params.get('seed')) : null;
 const START_STAGE = Math.min(STAGES.length, Math.max(1, Number(params.get('stage')) || 1)) - 1;
 const SCREENS = ['title', 'settings', 'howto', 'pause', 'result'];
+const PREVIEW_NOTE = 'プレビュー（記録・解放の対象外）';
+const LOCK_ICON = '<svg class="lock" viewBox="0 0 11 13" aria-hidden="true"><path d="M2 6V4.2a3.5 3.5 0 0 1 7 0V6h1a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zm1.6 0h3.8V4.2a1.9 1.9 0 0 0-3.8 0z"/></svg>';
 const randomSeed = () => (Math.random() * 0x7fffffff) >>> 0;
 const points = (score) => `${score.toLocaleString('ja-JP')} pt`;
 
@@ -41,6 +45,7 @@ function boot() {
   const hud = new Hud($('hud'));
   const audio = new AudioManager({ enabled: settings.sound, musicVolume: settings.musicVolume });
   const records = createRecords();
+  const progress = createProgress(STAGES, { records });
   const input = new InputManager({
     root: body,
     stickZone: $('stick-zone'),
@@ -57,6 +62,8 @@ function boot() {
 
   let state = 'title';
   let game = null;
+  let stageIndex = 0;
+  let preview = false; // 未解放の面を URL で直接開いたとき（記録・解放の対象外）
   let attract = true;
   let attractIndex = 0;
   let playTime = 0;
@@ -96,12 +103,55 @@ function boot() {
     $('control-line').textContent = controlLine();
   }
 
+  /** タイトルのステージ一覧: 解放済みの面だけ選べる。未解放の面は鍵と解放条件を出す */
   function refreshTitle() {
+    progress.refresh();
+    const list = $('stage-list');
+    list.textContent = '';
     STAGES.forEach((st, i) => {
+      const open = progress.isUnlocked(i);
+      const cleared = progress.isCleared(i);
       const best = records.best(st);
-      $(`best${i + 1}`).textContent = best ? `BEST ${best.toLocaleString('ja-JP')}` : 'BEST —';
-      $(`stage${i + 1}-name`).textContent = st.title.replace(/^STAGE \d+\s*/, '');
+      const btn = document.createElement('button');
+      btn.className = `stage-btn${open ? '' : ' locked'}`;
+      btn.id = `btn-stage${st.id}`;
+      btn.dataset.index = i;
+      btn.style.setProperty('--c', st.color);
+      const head = document.createElement('b');
+      head.innerHTML = open ? '' : LOCK_ICON;
+      head.append(`STAGE ${st.id}`);
+      const name = document.createElement('span');
+      name.textContent = st.short;
+      const info = document.createElement('small');
+      if (!open) {
+        info.textContent = `STAGE ${STAGES[i - 1].id} クリアで解放`;
+      } else if (best) {
+        const rank = document.createElement('em');
+        rank.textContent = rankFor(st, best, true);
+        rank.dataset.rank = rank.textContent;
+        info.append(`BEST ${best.toLocaleString('ja-JP')} `, rank);
+      } else {
+        info.textContent = cleared ? 'CLEAR ・ BEST —' : 'BEST —';
+      }
+      btn.append(head, name, info);
+      if (open && !cleared && i > 0) {
+        const badge = document.createElement('i');
+        badge.className = 'badge';
+        badge.textContent = 'NEW';
+        btn.append(badge);
+      } else if (cleared) {
+        const badge = document.createElement('i');
+        badge.className = 'badge done';
+        badge.textContent = 'CLEAR';
+        btn.append(badge);
+      }
+      btn.setAttribute('aria-label', open ? `STAGE ${st.id} ${st.short}` : `STAGE ${st.id} ${st.short}（未解放：STAGE ${STAGES[i - 1].id} をクリアすると選べます）`);
+      btn.addEventListener('click', (e) => { e.preventDefault(); sortie(i); });
+      list.append(btn);
     });
+    const line = $('progress-line');
+    line.textContent = progress.allClear ? 'ALL CLEAR ― 全ステージ制覇！' : `CLEAR ${progress.clearedCount} / ${STAGES.length}`;
+    line.classList.toggle('all', progress.allClear);
     $('control-line').textContent = controlLine();
   }
 
@@ -142,8 +192,11 @@ function boot() {
   }
 
   // ---------- ゲーム開始・終了 ----------
-  function startAttract() {
-    const stage = STAGES[attractIndex++ % STAGES.length];
+  /** タイトルの背景デモ: 解放済みの面だけを順に流す（next: 次に遊ぶ面から始める） */
+  function startAttract(next = false) {
+    const open = STAGES.map((_, i) => i).filter((i) => progress.isUnlocked(i));
+    if (next) attractIndex = Math.max(0, open.indexOf(progress.nextIndex()));
+    const stage = STAGES[open[attractIndex++ % open.length]];
     game = new Game({ seed: randomSeed(), stage, autopilot: createAutopilot({ skill: 1 }), invulnerable: true });
     attract = true;
     view.setGame(game);
@@ -154,10 +207,13 @@ function boot() {
     setState('title');
     refreshTitle();
     show('title');
-    startAttract();
+    startAttract(true);
   }
 
-  function startStage(stage, { fromBoss = false } = {}) {
+  function startStage(index, { fromBoss = false, preview: asPreview = false } = {}) {
+    const stage = STAGES[index];
+    stageIndex = index;
+    preview = asPreview;
     game = new Game({
       seed: SEED ?? randomSeed(),
       stage,
@@ -167,7 +223,7 @@ function boot() {
     audio.startStage(stage);
     attract = false;
     view.setGame(game);
-    hud.startStage(stage, { fromBoss });
+    hud.startStage(stage, { fromBoss, preview });
     playTime = 0;
     calibrated = false;
     tiltWait = 0;
@@ -179,6 +235,11 @@ function boot() {
 
   function sortie(index, opts) {
     audio.init();
+    if (!progress.isUnlocked(index)) {
+      audio.deny();
+      toast(`STAGE ${STAGES[index - 1].id} をクリアすると STAGE ${STAGES[index].id} が選べます`);
+      return;
+    }
     audio.click();
     // iOS では許可ダイアログをユーザー操作の直後に出す必要があるため最初に要求する
     const tiltReq = settings.mode === 'tilt' ? input.requestTilt() : null;
@@ -192,7 +253,7 @@ function boot() {
         }
       });
     }
-    startStage(STAGES[index], opts);
+    startStage(index, opts);
   }
 
   function pause() {
@@ -227,7 +288,9 @@ function boot() {
     $('r-rank').textContent = r.rank;
     $('r-rank').dataset.rank = r.rank;
     $('btn-from-boss').hidden = !(r.reachedBoss && !r.success);
-    const eligible = RECORD_ELIGIBLE && !r.fromBoss;
+    // 記録と解放: 通常の出撃でクリアしたときだけ（ボス戦からの再開でのクリアも次の面は開く。スコア記録は対象外）
+    const counts = RECORD_ELIGIBLE && !preview;
+    const eligible = counts && !r.fromBoss;
     const record = records.submit(game.stage, r, eligible);
     const best = $('r-best');
     best.dataset.improved = record.improved;
@@ -235,9 +298,33 @@ function boot() {
       const heading = record.previous ? `自己ベスト更新！ +${points(record.best - record.previous)}` : '初クリア・自己ベスト登録！';
       best.textContent = `${heading} ／ ${points(record.best)}${record.saved ? '' : '（今回の起動中のみ）'}`;
     } else {
-      const note = r.fromBoss ? '（ボス戦からのプレイは記録対象外）' : eligible ? '' : '（記録対象外のプレイ）';
+      const note = preview ? '（プレビューのため記録されません）' : r.fromBoss ? '（ボス戦からのプレイは記録対象外）' : eligible ? '' : '（記録対象外のプレイ）';
       best.textContent = `自己ベスト：${record.best ? points(record.best) : '未記録'}${note}`;
     }
+    const unlock = $('r-unlock');
+    unlock.hidden = true;
+    unlock.dataset.kind = '';
+    if (r.success && counts) {
+      const pr = progress.markCleared(stageIndex);
+      const later = pr.saved ? '' : '（今回の起動中のみ）';
+      if (pr.firstAllClear) {
+        unlock.textContent = `全ステージクリア！ おめでとう！${later}`;
+        unlock.hidden = false;
+      } else if (pr.unlocked.length) {
+        const st = STAGES[pr.unlocked[0]];
+        unlock.textContent = `STAGE ${st.id}「${st.short}」が解放されました！${later}`;
+        unlock.hidden = false;
+      }
+      if (!unlock.hidden) audio.unlock(pr.firstAllClear);
+    } else if (preview) {
+      unlock.textContent = 'プレビューのプレイです。クリアしてもタイトルの解放状況は変わりません';
+      unlock.dataset.kind = 'note';
+      unlock.hidden = false;
+    }
+    const next = stageIndex + 1;
+    const canNext = r.success && !preview && next < STAGES.length && progress.isUnlocked(next);
+    $('btn-next').hidden = !canNext;
+    $('btn-again').classList.toggle('sub', canNext);
     setState('result');
     show('result');
   }
@@ -292,13 +379,11 @@ function boot() {
     audio.init();
     audio.click();
     enterFullscreen();
-    startStage(game.stage, { fromBoss });
+    startStage(stageIndex, { fromBoss, preview });
   }
 
   // ---------- ボタン ----------
   const on = (id, fn) => $(id).addEventListener('click', (e) => { e.preventDefault(); fn(); });
-  on('btn-stage1', () => sortie(0));
-  on('btn-stage2', () => sortie(1));
   on('btn-settings', () => { audio.init(); audio.click(); openSettings('title'); });
   on('btn-howto', () => { audio.init(); audio.click(); show('howto'); });
   on('btn-howto-close', () => { audio.click(); show('title'); });
@@ -308,6 +393,7 @@ function boot() {
   on('btn-pause-settings', () => { audio.click(); openSettings('pause'); });
   on('btn-quit', () => { audio.click(); toTitle(); });
   on('btn-again', () => retry(false));
+  on('btn-next', () => sortie(stageIndex + 1));
   on('btn-from-boss', () => retry(true));
   on('btn-result-title', () => { audio.click(); toTitle(); });
   $('btn-recal').addEventListener('pointerdown', (e) => {
@@ -318,8 +404,11 @@ function boot() {
   window.addEventListener('keydown', (e) => {
     if (e.repeat || (e.target instanceof HTMLButtonElement && e.code === 'Enter')) return;
     if (state === 'pause' && (e.code === 'Escape' || e.code === 'KeyP')) resume();
-    else if (state === 'title' && $('title').classList.contains('show') && e.code === 'Enter') sortie(0);
-    else if (state === 'result' && e.code === 'Enter') retry(false);
+    else if (state === 'title' && $('title').classList.contains('show') && e.code === 'Enter') sortie(progress.nextIndex());
+    else if (state === 'result' && e.code === 'Enter') {
+      if (!$('btn-next').hidden) sortie(stageIndex + 1);
+      else retry(false);
+    }
   });
   function unlockAudio(e) {
     if (e.isTrusted && state === 'play' && audio.ctx?.state !== 'running') audio.init();
@@ -426,7 +515,7 @@ function boot() {
   applyMode();
   updateInsets();
   refreshTitle();
-  startAttract();
+  startAttract(true);
   setState('title');
   show('title');
   body.classList.add('ready');
@@ -437,11 +526,18 @@ function boot() {
     get game() { return game; },
     get state() { return state; },
     get lastResult() { return lastResult; },
-    view, hud, audio, input, settings, records,
-    startStage: (index = 0, opts) => startStage(STAGES[index], opts),
+    get stageIndex() { return stageIndex; },
+    get preview() { return preview; },
+    view, hud, audio, input, settings, records, progress, createAutopilot,
+    startStage: (index = 0, opts = {}) => startStage(index, { preview: !progress.isUnlocked(index), ...opts }),
     toTitle, pause, resume, sortie,
   };
-  if (params.get('start') === '1') startStage(STAGES[START_STAGE], { fromBoss: params.get('boss') === '1' });
+  // URL から直接出撃（開発・確認用）。未解放の面はプレビュー扱いにして、記録と解放状況を変えない
+  if (params.get('start') === '1') {
+    const open = progress.isUnlocked(START_STAGE);
+    startStage(START_STAGE, { fromBoss: params.get('boss') === '1', preview: !open });
+    if (!open) toast(`STAGE ${STAGES[START_STAGE].id} は未解放のため、${PREVIEW_NOTE}で遊びます`, 4200);
+  }
 }
 
 boot();

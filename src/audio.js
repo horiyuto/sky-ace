@@ -78,7 +78,7 @@ export class AudioManager {
     this.music = new BattleMusic(ctx, this.master, this.noise, this.musicVolume);
     if (this.stage) {
       this.resetCues();
-      this.music.reset();
+      this.music.reset(this.stage.music);
       this.music.setPlaying(this.playing && !this.ending);
     }
     if (ctx.state !== 'running') this.resume();
@@ -133,7 +133,7 @@ export class AudioManager {
     this.stage = stage;
     this.ending = false;
     this.resetCues();
-    this.music?.reset();
+    this.music?.reset(stage.music);
   }
 
   resetCues() {
@@ -174,6 +174,30 @@ export class AudioManager {
     tone(this.ui, { hz: 1200, endHz: 950, dur: 0.065, gain: 0.095 });
   }
 
+  /** まだ選べないステージを押したとき */
+  deny() {
+    if (!this.ctx || !this.enabled) return;
+    const now = this.ctx.currentTime;
+    for (const t of [0, 0.11]) tone(this.ui, { at: now + t, hz: 196, endHz: 175, dur: 0.1, gain: 0.07, type: 'square', filter: { from: 1400, to: 600 } });
+  }
+
+  /** 次のステージ解放（all: 全面クリア）。クリアのファンファーレの後に鳴らす */
+  unlock(all = false) {
+    if (!this.ctx || !this.enabled) return;
+    const start = this.ctx.currentTime + 1.25;
+    const seq = all ? [72, 76, 79, 84, 88, 91, 96] : [79, 84, 88, 91];
+    seq.forEach((m, i) => {
+      const at = start + i * 0.085;
+      const last = i === seq.length - 1;
+      tone(this.ui, { at, hz: hz(m), dur: last ? 0.9 : 0.2, gain: 0.06, type: 'square', attack: 0.004, hold: last ? 0.2 : 0, filter: { from: 5200, to: 2200, q: 1 } });
+      tone(this.ui, { at, hz: hz(m + 12), dur: last ? 1.1 : 0.25, gain: 0.03, type: 'sine', attack: 0.003 });
+    });
+    if (all) {
+      const at = start + seq.length * 0.085;
+      for (const m of [60, 64, 67, 72]) tone(this.ui, { at, hz: hz(m), dur: 1.8, gain: 0.04, type: 'sawtooth', attack: 0.06, hold: 0.6, filter: { from: 2600, to: 900 } });
+    }
+  }
+
   boom(size, at, gain = 0.7) {
     const g = Math.min(0.9, gain * Math.min(size, 2.4));
     this.burst({ dur: 0.2, gain: g * 0.8, f0: 2600, f1: 260, at });
@@ -208,7 +232,7 @@ export class AudioManager {
     const p = game.player;
     const now = this.ctx.currentTime;
     const near = (at) => Math.max(0.15, 1 - Math.abs(at.s - p.s) / 900);
-    let shot = 0, hit = 0, enemyFire = 0, ping = 0;
+    let shot = 0, hit = 0, enemyFire = 0, ping = 0, bomb = 0;
     for (const e of events) {
       switch (e.type) {
         case 'shot':
@@ -298,6 +322,33 @@ export class AudioManager {
         case 'beamWarn':
           this.blip(220, 1.1, 0.08, { endHz: 1300, type: 'sawtooth', attack: 0.05, filter: { from: 600, to: 4000, q: 4 } });
           break;
+        case 'wallWarn':
+          // 横一文字のレーザー: 低い音から広がるうなり
+          this.blip(140, 1.3, 0.07, { endHz: 760, type: 'sawtooth', attack: 0.08, filter: { from: 300, to: 2600, q: 6 } });
+          this.blip(143, 1.3, 0.05, { endHz: 780, type: 'square', attack: 0.08, filter: { from: 300, to: 2200, q: 4 } });
+          break;
+        case 'launch':
+          // 格納庫から艦載機が出る: 金属音と立ち上がるエンジン
+          this.burst({ dur: 0.25, gain: 0.18, type: 'bandpass', f0: 1800, f1: 700, q: 3 });
+          this.blip(260, 0.8, 0.07, { endHz: 900, type: 'sawtooth', attack: 0.05, filter: { from: 500, to: 2400, q: 2 } });
+          break;
+        case 'bombLaunch':
+          if (bomb++ === 0) {
+            const g = near(e.at);
+            this.blip(95, 0.35, 0.16 * g, { endHz: 48, type: 'sine', attack: 0.004 });
+            this.burst({ dur: 0.5, gain: 0.2 * g, f0: 900, f1: 120, brown: true });
+          }
+          break;
+        case 'splash':
+          if (ping++ === 0) this.burst({ dur: 0.35, gain: 0.09 * near(e.at), type: 'highpass', f0: 2400, f1: 900 });
+          break;
+        case 'geyser': {
+          // 火柱: 地鳴りと噴き上がる音
+          const g = near(e.at);
+          this.burst({ dur: 1.1, gain: 0.45 * g, f0: 380, f1: 60, brown: true });
+          this.burst({ dur: 0.8, gain: 0.16 * g, type: 'bandpass', f0: 400, f1: 2600, q: 0.9 });
+          break;
+        }
         case 'beam':
           this.burst({ dur: 0.9, gain: 0.35, type: 'lowpass', f0: 3000, f1: 400 });
           this.blip(110, 0.9, 0.14, { endHz: 70, type: 'sawtooth', attack: 0.01, filter: { from: 1500, to: 300 } });

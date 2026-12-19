@@ -1,25 +1,30 @@
 // シミュレーション状態（レール座標）を Three.js のシーンに反映する
 import * as THREE from 'three';
-import { createSky, createLights, createSea, createClouds, FOG_COLOR, setDaylight } from './env.js';
+import { createSky, createLights, createFloor, createClouds, createStars, createEmbers, FOG_COLOR, SKIES, setSky } from './env.js';
 import { createRailTerrain } from './terrainmesh.js';
+import { createCity } from './city.js';
 import {
   createJet, setBurner, createMissileMesh, createDrone, createFighter, createTurret, createMine, createHeavy,
   createBossBody, createPod, createCore, createRocket, createItem, createObstacle, flashMaterial, setModelQuality,
+  createAsteroid, createBomb, FX_TIME,
 } from './models.js';
 import { Effects } from './effects.js';
 import { CombatFx } from './combatfx.js';
 import { RailCamera } from './camera.js';
 import { createStageTerrain } from '../terrain.js';
-import { SHOT } from '../game.js';
+import { SHOT, BEAM } from '../game.js';
 import { ResolutionController, pixelRatioRange } from './resolution.js';
 
 const FACTORY = {
   drone: createDrone, fighter: createFighter, turret: createTurret, mine: createMine, heavy: createHeavy,
-  pod: createPod, core: createCore, rocket: createRocket,
+  pod: createPod, core: createCore, rocket: createRocket, asteroid: createAsteroid, bomb: createBomb,
 };
 
 // 遠くの敵も見分けやすいよう、当たり判定より少し大きめに描く
-const VISUAL_SCALE = { drone: 1.5, fighter: 1.35, mine: 1.3, turret: 1.15, rocket: 2.2 };
+const VISUAL_SCALE = { drone: 1.5, fighter: 1.35, mine: 1.3, turret: 1.15, rocket: 2.2, asteroid: 1.12, bomb: 1.3 };
+
+// 地形のない面（宇宙）では、地形の代わりに何もしない置き物を使う
+const NO_TERRAIN = { group: new THREE.Group(), update() {}, clear() {}, chunkCount: 0 };
 
 const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
@@ -78,10 +83,15 @@ export class GameView {
     this.sky = createSky();
     this.scene.add(this.sky);
     this.lights = createLights(this.scene);
-    this.sea = createSea(this.aniso, this.sky);
-    this.scene.add(this.sea);
+    this.floor = createFloor(this.aniso, this.sky);
+    this.scene.add(this.floor.mesh);
+    this.stars = createStars(this.sky, this.lowQuality ? 700 : 1600);
+    this.scene.add(this.stars);
+    this.embers = createEmbers(this.lowQuality ? 110 : 260);
+    this.scene.add(this.embers);
     this.clouds = null;
     this.terrain = null;
+    this.city = null;
     this.stage = null;
     this.effects = new Effects(this.scene, { lowQuality: this.lowQuality });
     for (const pool of [this.effects.smoke, this.effects.fire]) {
@@ -95,9 +105,10 @@ export class GameView {
     this.playerObj = createJet('player');
     this.scene.add(this.playerObj);
     this.playerWorld = new THREE.Vector3();
-    this.bossObj = createBossBody();
-    this.bossObj.visible = false;
-    this.scene.add(this.bossObj);
+    // ボス本体は形（model）ごとに1つ作って使い回す
+    this.bossBodies = {};
+    this.bossObj = this.bossBody('fortress');
+    this.smokeAt = new THREE.Vector3();
 
     this.enemyObjs = new Map();
     this.pools = {};
@@ -134,46 +145,97 @@ export class GameView {
     this.res.reset(1500);
   }
 
+  /** model の形のボス本体（なければ作ってシーンに置く。見えない状態で返す） */
+  bossBody(model) {
+    if (!this.bossBodies[model]) {
+      const g = createBossBody(model);
+      g.visible = false;
+      this.scene.add(g);
+      this.bossBodies[model] = g;
+    }
+    return this.bossBodies[model];
+  }
+
   buildStage(game) {
     const stage = game.stage;
     this.stage = stage;
+    const sky = SKIES[stage.sky] ? stage.sky : 'day';
     if (this.terrain) {
       this.terrain.clear();
       this.scene.remove(this.terrain.group);
     }
     const detail = this.lowQuality ? 'low' : this.touch ? 'medium' : 'high';
-    this.terrain = createRailTerrain(createStageTerrain(stage, { seed: 7 }), game.rail, { detail, anisotropy: this.aniso });
-    this.scene.add(this.terrain.group);
+    const ground = createStageTerrain(stage, { seed: 7 });
+    if (stage.terrain.every((z) => z.type === 'void')) {
+      this.terrain = NO_TERRAIN;
+    } else {
+      const glow = stage.terrain.some((z) => z.type === 'magma' || z.type === 'caldera' || z.type === 'city');
+      this.terrain = createRailTerrain(ground, game.rail, { detail, anisotropy: this.aniso, glow });
+      this.scene.add(this.terrain.group);
+    }
+    if (this.city) {
+      this.scene.remove(this.city.group);
+      this.city.dispose();
+      this.city = null;
+    }
+    if (stage.terrain.some((z) => z.type === 'city')) {
+      this.city = createCity(stage, game.rail, ground.heightAt, { detail, anisotropy: this.aniso });
+      this.scene.add(this.city.group);
+    }
+    this.floor.setKind(stage.floor || 'sea');
     if (this.clouds) {
       this.scene.remove(this.clouds);
       this.clouds.geometry.dispose();
+      this.clouds = null;
     }
-    const rail = game.rail;
-    const length = stage.bossAt + 16000;
-    this.clouds = createClouds({
-      count: this.lowQuality ? 220 : 420,
-      seed: 9 + stage.id,
-      fogNear: 1500,
-      fogFar: 8000,
-      place: (rand) => {
-        const s = -1000 + rand() * length;
-        const low = rand() < 0.45;
-        const x = low ? (rand() < 0.5 ? -1 : 1) * (140 + rand() * 900) : (rand() - 0.5) * 7000;
-        const y = low ? 150 + rand() * 220 : 900 + rand() * 1500;
-        rail.toWorld(s, x, y, _v);
-        return { x: _v.x, y: _v.y, z: _v.z, spread: low ? 120 + rand() * 200 : 400 + rand() * 700, size: low ? 0.28 : 0.8 };
-      },
-    });
-    this.scene.add(this.clouds);
-    setDaylight(this, stage.dusk);
-    this.scene.fog.near = stage.dusk ? 600 : 800;
-    this.scene.fog.far = stage.dusk ? 4700 : 5300;
-    this.updateEnvironment(stage.dusk);
-    this.warmup();
+    if (SKIES[sky].cloud) {
+      this.clouds = this.createStageClouds(stage, sky, game.rail);
+      this.scene.add(this.clouds);
+    }
+    for (const g of Object.values(this.bossBodies)) g.visible = false;
+    this.bossObj = this.bossBody(stage.boss.model || 'fortress');
+    const k = setSky(this, sky);
+    for (const pool of [this.effects.smoke, this.effects.fire]) {
+      pool.material.uniforms.fogNear.value = k.fogNear + 100;
+      pool.material.uniforms.fogFar.value = k.fogFar;
+    }
+    this.updateEnvironment(k.below);
+    this.warmup(stage);
   }
 
-  /** 敵・アイテム・爆発などのシェーダーを先にコンパイルし、初登場時の引っかかりをなくす */
-  warmup() {
+  /** 空ごとの雲: 低い雲（通り道の両側）と高い雲。雲海では雲の面に半分沈んだ雲を足す */
+  createStageClouds(stage, sky, rail) {
+    const length = stage.bossAt + 16000;
+    const lq = this.lowQuality;
+    const dawn = sky === 'dawn', night = sky === 'night', volcano = sky === 'volcano';
+    return createClouds({
+      count: lq ? (night ? 120 : 220) : night ? 220 : dawn ? 520 : 420,
+      seed: 9 + stage.id,
+      fogNear: 1500,
+      fogFar: dawn ? 9000 : 8000,
+      place: (rand) => {
+        const s = -1000 + rand() * length;
+        const low = rand() < (night ? 0.15 : dawn ? 0.6 : 0.45);
+        let x, y, spread, size;
+        if (low) {
+          x = (rand() < 0.5 ? -1 : 1) * ((dawn ? 110 : 140) + rand() * 900);
+          y = dawn ? -20 + rand() * 50 : volcano ? 120 + rand() * 260 : 150 + rand() * 220;
+          spread = 120 + rand() * 200;
+          size = dawn ? 0.34 + rand() * 0.2 : 0.28;
+        } else {
+          x = (rand() - 0.5) * 7000;
+          y = volcano ? 500 + rand() * 900 : 900 + rand() * 1500;
+          spread = 400 + rand() * 700;
+          size = 0.8;
+        }
+        rail.toWorld(s, x, y, _v);
+        return { x: _v.x, y: _v.y, z: _v.z, spread, size };
+      },
+    });
+  }
+
+  /** 敵・アイテム・障害物・爆発などのシェーダーを先にコンパイルし、初登場時の引っかかりをなくす */
+  warmup(stage) {
     const tmp = [];
     for (const kind of Object.keys(FACTORY)) {
       const o = this.acquire(kind);
@@ -181,42 +243,56 @@ export class GameView {
       tmp.push(o);
     }
     const items = ['repair', 'power'].map((k) => createItem(k));
+    // このステージに出る障害物（種類ごとに1つ）。普段は隠れている部分（火柱など）も含める
+    const seen = new Set();
+    const samples = [];
+    for (const ob of stage?.obstacles || []) {
+      if (seen.has(ob.type)) continue;
+      seen.add(ob.type);
+      const g = createObstacle(ob, stage.style);
+      g.position.set(0, -1e5, 0);
+      g.traverse((c) => { c.visible = true; });
+      samples.push(g);
+    }
     const missile = this.getMissileObj();
-    for (const g of items) this.scene.add(g);
+    for (const g of [...items, ...samples]) this.scene.add(g);
     const flash = flashMaterial();
     const probe = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), flash);
     this.scene.add(probe);
     this.bossObj.visible = true;
+    const walls = this.combat.walls;
+    for (const g of walls) g.visible = true;
     try {
       this.renderer.compile(this.scene, this.camera);
     } finally {
       this.bossObj.visible = false;
+      for (const g of walls) g.visible = false;
       this.scene.remove(probe);
       probe.geometry.dispose();
-      for (const g of items) this.scene.remove(g);
+      for (const g of [...items, ...samples]) this.scene.remove(g);
       this.releaseMissile(missile);
       for (const o of tmp) this.release(o);
     }
   }
 
-  /** 空を映り込み用の環境マップにする（機体・敵の金属感と、空の色に合った陰影） */
-  updateEnvironment(dusk) {
+  /** 空を映り込み用の環境マップにする（機体・敵の金属感と、空の色に合った陰影）。below: 下半分（海・地面）の色 */
+  updateEnvironment(below) {
     if (!this.pmrem) return;
     const env = new THREE.Scene();
     const sky = new THREE.Mesh(this.sky.geometry, this.sky.material);
     sky.scale.setScalar(10);
     sky.frustumCulled = false;
     env.add(sky);
-    // 下半分は海の色（空の霞のままだと機体の腹が白っぽく光る）
-    const below = new THREE.Mesh(
+    // 下半分は海・地面の色（空の霞のままだと機体の腹が白っぽく光る）
+    const lower = new THREE.Mesh(
       new THREE.SphereGeometry(9, 24, 8, 0, Math.PI * 2, Math.PI / 2 + 0.03, Math.PI / 2 - 0.03),
-      new THREE.MeshBasicMaterial({ color: dusk ? '#2a2c48' : '#16466a', side: THREE.BackSide, depthTest: false, fog: false }),
+      new THREE.MeshBasicMaterial({ color: below, side: THREE.BackSide, depthTest: false, fog: false }),
     );
-    below.renderOrder = 1;
-    env.add(below);
+    lower.renderOrder = 1;
+    env.add(lower);
     const target = this.pmrem.fromScene(env, 0.02, 0.1, 100);
-    below.geometry.dispose();
-    below.material.dispose();
+    lower.geometry.dispose();
+    lower.material.dispose();
     if (this.envTarget) this.envTarget.dispose();
     this.envTarget = target;
     this.scene.environment = target.texture;
@@ -351,11 +427,32 @@ export class GameView {
           this.combat.ring(this.playerWorld, 14, e.kind === 'repair' ? '#3dff8a' : '#ffae2a', 0.5);
           break;
         case 'beam':
-          this.rig.addShake(0.4);
+          this.rig.addShake(e.shape === 'h' ? 0.6 : 0.4);
           break;
         case 'bossDown':
           this.rig.addShake(1.2);
           break;
+        case 'geyser': {
+          // 火柱が噴き上がる瞬間
+          const w = this.toWorld(e.at, _w);
+          fx.eruption(w, 1.4);
+          this.rig.addShake(0.25 * near(e.at, 250));
+          break;
+        }
+        case 'splash':
+          fx.eruption(this.toWorld(e.at, _w), 0.8);
+          break;
+        case 'bombLaunch': {
+          // 溶岩から噴石が打ち上がる（ボスが投げるときはボスの下から）
+          if (e.at.s - ps < 1500) fx.eruption(this.toWorld(e.at, _w), e.at.y > 10 ? 0.6 : 1);
+          break;
+        }
+        case 'launch': {
+          const w = this.toWorld({ s: e.at.s - 8, x: e.at.x, y: e.at.y - 6 }, _w);
+          this.combat.ring(w, 16, '#7fe8ff', 0.45);
+          fx.sparks(w, 6);
+          break;
+        }
         default:
           break;
       }
@@ -400,7 +497,7 @@ export class GameView {
     }
 
     this.updateEnemies(dt, game);
-    this.updateObstacles(game);
+    this.updateObstacles(dt, game);
     this.updateItems(dt, game);
     this.updateMissiles(game);
     this.updateProjectiles(game);
@@ -413,7 +510,22 @@ export class GameView {
     const scale = (this.height * this.pixelRatio * this.camera.projectionMatrix.elements[5]) / 2;
     fx.setScale(scale, Math.min(this.maxPointSize, 300 * Math.max(1, this.pixelRatio)));
     this.combat.setScale(scale, this.pixelRatio);
-    this.sea.update(this.time);
+    this.floor.update(this.time);
+    FX_TIME.value = this.time;
+    if (this.stars.visible) {
+      this.stars.material.uniforms.time.value = this.time;
+      this.stars.material.uniforms.ratio.value = this.pixelRatio;
+    }
+    if (this.embers.visible) {
+      const u = this.embers.material.uniforms;
+      // 火の粉の箱は自機の少し前に置く（後ろの粒は見えないので）
+      this.camera.getWorldDirection(_w);
+      u.origin.value.copy(this.camera.position).addScaledVector(_w, 150);
+      u.time.value = this.time;
+      u.scale.value = scale;
+      u.ratio.value = this.pixelRatio;
+    }
+    if (this.city) this.city.update(p.s, this.time, { scale, ratio: this.pixelRatio, fog: this.scene.fog });
   }
 
   updateEnemies(dt, game) {
@@ -481,6 +593,23 @@ export class GameView {
           }
           break;
         }
+        case 'asteroid': {
+          const b = g.userData.body;
+          b.rotation.set(o.t * 0.6 + e.id, o.t * 0.9, o.t * 0.3);
+          break;
+        }
+        case 'bomb': {
+          const b = g.userData.body;
+          b.rotation.set(o.t * 3.1, o.t * 2.3, 0);
+          if (!o.last) o.last = new THREE.Vector3().copy(g.position);
+          o.trailT = (o.trailT || 0) - dt;
+          if (o.trailT <= 0) {
+            o.trailT = this.lowQuality ? 0.05 : 0.03;
+            this.effects.bombTrail(o.last, g.position);
+            o.last.copy(g.position);
+          }
+          break;
+        }
         default:
           break;
       }
@@ -503,22 +632,33 @@ export class GameView {
       this.railQuat(b.s, bo.quaternion);
       if (b.phase === 'dead') bo.rotateX(-b.deadT * 0.12).rotateZ(b.deadT * 0.08);
       else bo.rotateZ(-Math.cos(0.34 * Math.max(0, b.t - 4.5)) * 0.05);
+      const { ring, stacks } = bo.userData;
+      if (ring) ring.rotation.z += dt * 0.12;
+      if (stacks && b.phase !== 'dead') {
+        this.stackT = (this.stackT || 0) - dt;
+        if (this.stackT <= 0) {
+          this.stackT = this.lowQuality ? 0.16 : 0.08;
+          bo.updateMatrixWorld();
+          for (const v of stacks) this.effects.stackSmoke(this.smokeAt.copy(v).applyMatrix4(bo.matrixWorld));
+        }
+      }
     } else {
       bo.visible = false;
     }
     void p;
   }
 
-  updateObstacles(game) {
+  updateObstacles(dt, game) {
     const ps = game.player.s;
+    const style = this.stage?.style || 'rock';
     for (const o of game.obstacles) {
       const rel = o.s - ps;
       const want = rel < 5600 && rel > -250;
       let g = this.obstacleObjs.get(o.id);
       if (want && !g) {
-        g = createObstacle(o);
-        const x = o.type === 'pillar' || o.type === 'tower' ? o.x : 0;
-        game.rail.toWorld(o.s, x, 0, g.position);
+        g = createObstacle(o, style);
+        const x = o.type === 'pillar' || o.type === 'tower' || o.type === 'rock' || o.type === 'geyser' ? o.x : 0;
+        game.rail.toWorld(o.s, x, o.type === 'rock' ? o.y : 0, g.position);
         this.railQuat(o.s, g.quaternion);
         g.updateMatrixWorld(true);
         g.matrixAutoUpdate = false;
@@ -527,6 +667,16 @@ export class GameView {
       } else if (!want && g) {
         this.scene.remove(g);
         this.obstacleObjs.delete(o.id);
+        continue;
+      }
+      if (!g) continue;
+      const u = g.userData;
+      if (u.dyn) u.dyn(o, dt, this.time);
+      if (u.spin) u.spin.rotation.y += dt * 0.15;
+      // 噴き上がっている火柱のまわりに炎を散らす（近くのものだけ）
+      if (u.geyser && o.on && rel < 900) {
+        const n = this.lowQuality ? 1 : 2;
+        for (let i = 0; i < n; i++) this.effects.flame(g.position, o.r, o.top);
       }
     }
   }
@@ -615,12 +765,25 @@ export class GameView {
     this.combat.updateOrbs(orbs.slice(0, m), this.time);
 
     // ボスのビーム: コアから、狙った点 (tx, ty) を通って自機の後ろまで
+    // 横一文字のレーザー（shape 'h'）は、自機の少し後ろからボスまで、高さ ty に広がる光の板
     const beams = this.beamBuf;
-    let k = 0;
+    const walls = this.wallBuf || (this.wallBuf = []);
+    let k = 0, kw = 0;
     const ps = game.player.s;
     for (const bm of game.beams) {
-      const o = beams[k] || (beams[k] = { from: new THREE.Vector3(), to: new THREE.Vector3(), active: false });
       const f = bm.from;
+      if (bm.shape === 'h') {
+        const o = walls[kw] || (walls[kw] = { center: new THREE.Vector3(), quat: new THREE.Quaternion(), len: 1, half: BEAM.wall, active: false });
+        const s0 = ps - 80, s1 = Math.max(ps + 40, f.s);
+        const sc = (s0 + s1) / 2;
+        rail.toWorld(sc, 0, bm.ty, o.center);
+        this.railQuat(sc, o.quat);
+        o.len = s1 - s0;
+        o.active = bm.t > bm.warn;
+        kw++;
+        continue;
+      }
+      const o = beams[k] || (beams[k] = { from: new THREE.Vector3(), to: new THREE.Vector3(), active: false });
       const rel = Math.max(40, f.s - ps);
       const u = (rel + 120) / rel;
       rail.toWorld(f.s, f.x, f.y, o.from);
@@ -629,6 +792,7 @@ export class GameView {
       k++;
     }
     this.combat.updateBeams(beams.slice(0, k), this.time);
+    this.combat.updateWalls(walls.slice(0, kw), this.time);
   }
 
   render() {
