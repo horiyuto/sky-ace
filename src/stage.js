@@ -153,7 +153,7 @@ const roofTowers = (spots) => spots.map(([s, x, top]) => tower(s, x, 18, top));
 const roofTurrets = (at, spots, fire) => turrets(at, spots.map(([s, x, top]) => [s, x, top + 3]), fire);
 
 // sky: 空と光の設定（render/env.js の SKIES）、floor: 足もと（sea / clouds / lava / none）
-// style: 障害物の見た目、music: 道中とボス戦の曲（music.js の THEMES）、color: 選択画面の色
+// style: 障害物の見た目、music: 道中とボス戦の曲（track/bossTrack: 収録BGM bgm/*.mp3、stage/boss: 読み込めないときの合成BGM music.js の THEMES）、color: 選択画面の色
 
 // ---------- ステージ1: 昼の海と峡谷 ----------
 const STAGE1 = {
@@ -164,7 +164,7 @@ const STAGE1 = {
   sky: 'day',
   floor: 'sea',
   style: 'rock',
-  music: { stage: 'stage', boss: 'boss' },
+  music: { stage: 'stage', boss: 'boss', track: 's1', bossTrack: 'boss' },
   color: '#7fd4ff',
   railSpeed: 100,
   shotSpeed: 170,
@@ -247,7 +247,7 @@ const STAGE2 = {
   sky: 'dusk',
   floor: 'sea',
   style: 'rock',
-  music: { stage: 'stage', boss: 'boss' },
+  music: { stage: 'stage', boss: 'boss', track: 's2', bossTrack: 'boss' },
   color: '#ffab6e',
   railSpeed: 112,
   shotSpeed: 185,
@@ -321,7 +321,7 @@ const STAGE3 = {
   sky: 'dawn',
   floor: 'clouds',
   style: 'peak',
-  music: { stage: 'clouds', boss: 'boss' },
+  music: { stage: 'clouds', boss: 'boss', track: 's3', bossTrack: 'boss' },
   color: '#ffc9a3',
   railSpeed: 116,
   shotSpeed: 190,
@@ -402,7 +402,7 @@ const STAGE4 = {
   sky: 'night',
   floor: 'sea',
   style: 'city',
-  music: { stage: 'city', boss: 'boss2' },
+  music: { stage: 'city', boss: 'boss2', track: 's4', bossTrack: 'boss2' },
   color: '#93a9ff',
   railSpeed: 120,
   shotSpeed: 195,
@@ -489,7 +489,7 @@ const STAGE5 = {
   sky: 'volcano',
   floor: 'lava',
   style: 'lava',
-  music: { stage: 'volcano', boss: 'boss2' },
+  music: { stage: 'volcano', boss: 'boss2', track: 's5', bossTrack: 'boss2' },
   color: '#ff8a5c',
   railSpeed: 122,
   shotSpeed: 200,
@@ -573,7 +573,7 @@ const STAGE6 = {
   sky: 'space',
   floor: 'none',
   style: 'space',
-  music: { stage: 'space', boss: 'final' },
+  music: { stage: 'space', boss: 'final', track: 's6', bossTrack: 'final' },
   color: '#c4a8ff',
   railSpeed: 126,
   shotSpeed: 205,
