@@ -1,9 +1,9 @@
 // 開発用: ソース変更を監視して再ビルドし、LAN 内のスマホからも開けるように配信する
 import * as esbuild from 'esbuild';
 import { createServer } from 'node:http';
-import { readFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
-import { buildOptions, inline, OUT_HTML } from './build.mjs';
+import { buildOptions, inline, OUT_HTML, BGM_DIR } from './build.mjs';
 
 const PORT = Number(process.env.PORT) || 8080;
 
@@ -20,6 +20,12 @@ createServer((req, res) => {
   if (req.url === '/' || req.url.startsWith('/?') || req.url.startsWith('/index.html')) {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     res.end(readFileSync(OUT_HTML));
+    return;
+  }
+  const bgm = req.url.match(/^\/bgm\/([\w-]+\.mp3)(?:\?|$)/);
+  if (bgm && existsSync(`${BGM_DIR}/${bgm[1]}`)) {
+    res.writeHead(200, { 'content-type': 'audio/mpeg', 'cache-control': 'no-store' });
+    res.end(readFileSync(`${BGM_DIR}/${bgm[1]}`));
     return;
   }
   res.writeHead(404);

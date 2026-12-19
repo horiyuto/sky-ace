@@ -2,3 +2,5 @@ node_modules/
 dist/
 _site/
 *.zip
+__pycache__/
+tools/bgm/out/

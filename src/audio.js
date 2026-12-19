@@ -1,17 +1,23 @@
-// 効果音と戦闘BGM: Web Audio で合成（音声ファイルなし）
-import { BattleMusic } from './music.js';
+// 効果音は Web Audio で合成。BGM は収録曲（bgm/*.mp3）を面ごとに読み込み、使えないときは合成BGMで鳴らす
+import { MusicDirector, prefetchBgm } from './bgm.js';
 import { VoiceBus, tone, noiseBurst } from './synth.js';
 
 const hz = (midi) => 440 * 2 ** ((midi - 69) / 12);
 
 export class AudioManager {
-  constructor({ enabled = true, musicVolume = 'normal' } = {}) {
+  constructor({ enabled = true, musicVolume = 'normal', bgmFiles = true } = {}) {
     this.ctx = null;
     this.enabled = enabled;
     this.musicVolume = musicVolume;
+    this.bgmFiles = bgmFiles;
     this.playing = false;
     this.stage = null;
     this.ending = false;
+  }
+
+  /** 次に遊びそうな面の曲を先に取得しておく（ユーザー操作の前でもよい） */
+  prefetch(stage, options) {
+    if (this.bgmFiles && stage) prefetchBgm(stage.music, options);
   }
 
   /** ユーザー操作の中で呼ぶ（モバイルの自動再生制限対策） */
@@ -75,7 +81,7 @@ export class AudioManager {
     // 警告音（シールド低下・ロックオン中）
     this.alarm = this.makeTone('square', 880);
     this.lockBeep = this.makeTone('triangle', 1400);
-    this.music = new BattleMusic(ctx, this.master, this.noise, this.musicVolume);
+    this.music = new MusicDirector(ctx, this.master, this.noise, this.musicVolume, { useFiles: this.bgmFiles });
     if (this.stage) {
       this.resetCues();
       this.music.reset(this.stage.music);

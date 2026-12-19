@@ -1,0 +1,8 @@
+# BGM の制作（tools/bgm/render.py）に使う Python パッケージ（Python 3.12 で確認）
+numpy>=2.4
+scipy>=1.17
+numba>=0.65
+soundfile>=0.13
+pyloudnorm>=0.2
+lameenc>=1.9
+matplotlib>=3.11

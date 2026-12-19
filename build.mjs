@@ -1,7 +1,8 @@
 import * as esbuild from 'esbuild';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync } from 'node:fs';
 
 export const OUT_HTML = 'dist/sky-ace.html';
+export const BGM_DIR = 'bgm';
 
 export const buildOptions = {
   entryPoints: ['src/main.js'],
@@ -23,8 +24,15 @@ export function inline() {
   console.log(OUT_HTML, (out.length / 1024 / 1024).toFixed(2) + ' MB');
 }
 
+// 収録BGM（mp3）は HTML に入れず、dist/bgm に並べて面ごとに読み込む
+export function copyBgm() {
+  if (!existsSync(BGM_DIR)) return;
+  cpSync(BGM_DIR, `dist/${BGM_DIR}`, { recursive: true, filter: (src) => !src.endsWith('manifest.json') });
+}
+
 if (process.argv[1] && process.argv[1].endsWith('build.mjs')) {
   mkdirSync('dist', { recursive: true });
   await esbuild.build(buildOptions);
   inline();
+  copyBgm();
 }

@@ -7,6 +7,7 @@ import { createProgress } from './progress.js';
 import { GameView } from './render/view.js';
 import { Hud } from './hud.js';
 import { AudioManager } from './audio.js';
+import { BGM_TRACKS } from './bgm-tracks.js';
 import { InputManager, loadSettings, saveSettings } from './input.js';
 
 const $ = (id) => document.getElementById(id);
@@ -43,7 +44,8 @@ function boot() {
     return;
   }
   const hud = new Hud($('hud'));
-  const audio = new AudioManager({ enabled: settings.sound, musicVolume: settings.musicVolume });
+  // ?bgm=synth で収録BGMを使わず合成BGMだけで鳴らす（確認用）
+  const audio = new AudioManager({ enabled: settings.sound, musicVolume: settings.musicVolume, bgmFiles: params.get('bgm') !== 'synth' });
   const records = createRecords();
   const progress = createProgress(STAGES, { records });
   const input = new InputManager({
@@ -153,6 +155,8 @@ function boot() {
     line.textContent = progress.allClear ? 'ALL CLEAR ― 全ステージ制覇！' : `CLEAR ${progress.clearedCount} / ${STAGES.length}`;
     line.classList.toggle('all', progress.allClear);
     $('control-line').textContent = controlLine();
+    // 次に遊ぶ面の道中の曲だけ先に取っておく（ボス曲は出撃後に読む）
+    audio.prefetch(STAGES[progress.nextIndex()], { boss: false });
   }
 
   function toast(text, ms = 2600) {
@@ -325,6 +329,7 @@ function boot() {
     const canNext = r.success && !preview && next < STAGES.length && progress.isUnlocked(next);
     $('btn-next').hidden = !canNext;
     $('btn-again').classList.toggle('sub', canNext);
+    if (canNext) audio.prefetch(STAGES[next], { boss: false });
     setState('result');
     show('result');
   }
@@ -528,7 +533,7 @@ function boot() {
     get lastResult() { return lastResult; },
     get stageIndex() { return stageIndex; },
     get preview() { return preview; },
-    view, hud, audio, input, settings, records, progress, createAutopilot,
+    view, hud, audio, input, settings, records, progress, createAutopilot, bgmTracks: BGM_TRACKS,
     startStage: (index = 0, opts = {}) => startStage(index, { preview: !progress.isUnlocked(index), ...opts }),
     toTitle, pause, resume, sortie,
   };
