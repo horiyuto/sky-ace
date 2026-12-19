@@ -15,11 +15,12 @@ const orbVert = /* glsl */ `
   attribute float size;
   attribute vec3 color;
   uniform float scale;
+  uniform float maxSize;
   varying vec3 vColor;
   void main() {
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
-    gl_PointSize = clamp(size * scale / max(-mv.z, 0.1), 2.0, 160.0);
+    gl_PointSize = clamp(size * scale / max(-mv.z, 0.1), 2.0, maxSize);
     vColor = color;
   }`;
 
@@ -33,15 +34,58 @@ const orbFrag = /* glsl */ `
     gl_FragColor = vec4(c * a, a);
   }`;
 
+/** 自機のレーザー: 両端のとがった紡錘形（長さ 1、+Z 方向） */
+function boltGeometry() {
+  const prof = [];
+  for (let i = 0; i <= 10; i++) {
+    const t = i / 10;
+    prof.push(new THREE.Vector2(Math.max(0.001, Math.pow(Math.sin(Math.PI * t), 0.5) * 0.3), t - 0.5));
+  }
+  const g = new THREE.LatheGeometry(prof, 10);
+  g.rotateX(Math.PI / 2);
+  return g;
+}
+
+/** 芯は白く、ふちに向かって水色に光りながら消える */
+function boltMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { glow: { value: new THREE.Color('#38e8ff') } },
+    vertexShader: /* glsl */ `
+      varying float vEdge;
+      void main() {
+        vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        vec3 n = normalize(normalMatrix * mat3(instanceMatrix) * normal);
+        vEdge = abs(dot(n, normalize(-mv.xyz)));
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 glow;
+      varying float vEdge;
+      void main() {
+        float core = pow(vEdge, 5.0);
+        float a = pow(vEdge, 1.3);
+        vec3 c = glow * a * 1.6 + vec3(1.0) * core * 1.2;
+        gl_FragColor = vec4(c, a);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+  });
+}
+
 export class CombatFx {
   constructor(scene, { lowQuality = false } = {}) {
     this.scene = scene;
+    this.boltWidth = lowQuality ? 1 : 1.15;
     // 自機の弾: 細長い光の棒（インスタンス描画）
     this.maxBolts = 160;
-    const boltGeo = new THREE.BoxGeometry(0.55, 0.55, 1);
-    this.bolts = new THREE.InstancedMesh(boltGeo, new THREE.MeshBasicMaterial({
-      color: '#7ffcff', transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
-    }), this.maxBolts);
+    this.bolts = new THREE.InstancedMesh(lowQuality ? new THREE.BoxGeometry(0.55, 0.55, 1) : boltGeometry(), lowQuality
+      ? new THREE.MeshBasicMaterial({
+        color: '#7ffcff', transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
+      })
+      : boltMaterial(), this.maxBolts);
     this.bolts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.bolts.frustumCulled = false;
     this.bolts.count = 0;
@@ -59,7 +103,7 @@ export class CombatFx {
     og.setAttribute('size', this.orbSize);
     og.setDrawRange(0, 0);
     this.orbMat = new THREE.ShaderMaterial({
-      uniforms: { map: { value: puffTexture() }, scale: { value: 500 } },
+      uniforms: { map: { value: puffTexture() }, scale: { value: 500 }, maxSize: { value: 160 } },
       vertexShader: orbVert,
       fragmentShader: orbFrag,
       transparent: true,
@@ -116,8 +160,9 @@ export class CombatFx {
     for (let i = 0; i < this.lineCount; i++) this.dust.push({ s: 0, x: 0, y: 0, init: false });
   }
 
-  setScale(scale) {
+  setScale(scale, pixelRatio = 1) {
     this.orbMat.uniforms.scale.value = scale;
+    this.orbMat.uniforms.maxSize.value = 160 * Math.max(1, pixelRatio);
   }
 
   /** shots: { wa: 後端のワールド座標, wb: 先端, big } */
@@ -129,7 +174,7 @@ export class CombatFx {
       const len = _d.length();
       if (len < 0.01) continue;
       _q.setFromUnitVectors(Z, _d.divideScalar(len));
-      const w = b.big ? 2.6 : 2;
+      const w = (b.big ? 2.6 : 2) * this.boltWidth;
       _s.set(w, w, len);
       _a.copy(b.wa).add(b.wb).multiplyScalar(0.5);
       _m.compose(_a, _q, _s);

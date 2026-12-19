@@ -1,6 +1,6 @@
 // 描画環境: 空・太陽・霧・地形・海・雲（すべてプロシージャル生成）
 import * as THREE from 'three';
-import { mulberry32, clamp, smoothstep } from '../util.js';
+import { mulberry32, clamp } from '../util.js';
 import { createNoise2D, fbm } from '../noise.js';
 
 export const SUN_DIR = new THREE.Vector3(-0.45, 0.36, -0.82).normalize();
@@ -86,8 +86,13 @@ export function createSky() {
   return mesh;
 }
 
-export function setDaylight({ scene, lights, sky, clouds }, dusk) {
+export function setDaylight({ scene, lights, sky, clouds, sea }, dusk) {
   const u = sky.material.uniforms;
+  if (sea) {
+    sea.material.uniforms.deep.value.set(dusk ? '#1b2547' : '#0b3a5e');
+    // 夕方は空の橙が強いので、映り込みを控えめにして水面を締める
+    sea.material.uniforms.skyReflect.value = dusk ? 0.45 : 1;
+  }
   u.sunDir.value.copy(dusk ? DUSK_DIR : SUN_DIR);
   u.zenith.value.set(dusk ? '#282452' : '#074caa');
   u.horizon.value.set(dusk ? '#ff9562' : '#a8deff');
@@ -115,187 +120,6 @@ export function createLights(scene) {
   scene.add(fill);
   scene.add(fill.target);
   return { hemi, sun, fill };
-}
-
-function detailTexture() {
-  const rand = mulberry32(11);
-  const tex = canvasTexture(256, (ctx, s) => {
-    const img = ctx.createImageData(s, s);
-    const n = createNoise2D(rand);
-    for (let y = 0; y < s; y++) {
-      for (let x = 0; x < s; x++) {
-        // タイル可能にするため周期的にサンプル
-        const u = x / s, v = y / s;
-        const a = Math.cos(u * Math.PI * 2), b = Math.sin(u * Math.PI * 2);
-        const c = Math.cos(v * Math.PI * 2), d = Math.sin(v * Math.PI * 2);
-        let val = n(a * 2 + c * 1.3, b * 2 + d * 1.3) * 0.5 + n(a * 6 + d * 5, b * 6 + c * 5) * 0.3 + (rand() - 0.5) * 0.25;
-        val = 0.86 + val * 0.22;
-        const i = (y * s + x) * 4;
-        const g = clamp(val, 0, 1) * 255;
-        img.data[i] = g; img.data[i + 1] = g; img.data[i + 2] = g; img.data[i + 3] = 255;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-  });
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-const C = (hex) => new THREE.Color(hex);
-const PALETTE = {
-  sand: C('#cdbd8c'),
-  shallow: C('#9a8b62'),
-  grass: C('#5f7f37'),
-  forest: C('#34502a'),
-  rock: C('#6f675c'),
-  snow: C('#f1f4f8'),
-  canyonA: C('#a5704a'),
-  canyonB: C('#c48f62'),
-  canyonFloor: C('#6f5a45'),
-  concrete: C('#6d727b'),
-  concreteDark: C('#4f535b'),
-  marking: C('#d9a43a'),
-};
-
-/**
- * レールに沿った地形。自機の前後だけチャンク単位で作り、後ろに流れたものは捨てる。
- * 地形の高さはレール座標で決まっているので、ボス戦が長引いても地面が途切れない。
- */
-export function createRailTerrain(terrain, rail, { lowQuality = false, anisotropy = 4 } = {}) {
-  const CHUNK = 300;
-  const ROWS = lowQuality ? 13 : 21;
-  const AHEAD = 5400, BEHIND = 300;
-  const us = [];
-  const cols = lowQuality ? 30 : 42;
-  for (let i = 0; i <= cols; i++) {
-    const u = -1 + (2 * i) / cols;
-    us.push(Math.sign(u) * Math.pow(Math.abs(u), 1.7) * 1400);
-  }
-  const nz = createNoise2D(mulberry32(5));
-  const map = detailTexture();
-  map.anisotropy = anisotropy;
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map });
-  const group = new THREE.Group();
-  const chunks = new Map();
-  const frame = { pos: new THREE.Vector3(), fwd: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3() };
-  const tmp = new THREE.Color();
-
-  function zoneAt(s) {
-    const zs = terrain.zones;
-    let i = 0;
-    while (i + 1 < zs.length && zs[i + 1].from <= s) i++;
-    return zs[i];
-  }
-
-  function colorFor(zone, s, x, h, slope) {
-    const v = nz(s / 700, x / 700);
-    if (h < 0.5) return tmp.copy(PALETTE.shallow).lerp(PALETTE.sand, smoothstep(-40, 0, h));
-    if (zone.type === 'canyon') {
-      if (h < 8) return tmp.copy(PALETTE.canyonFloor);
-      const band = Math.floor((h + v * 14) / 22) % 2;
-      tmp.copy(band ? PALETTE.canyonA : PALETTE.canyonB);
-      return tmp.lerp(PALETTE.rock, smoothstep(0.4, 1.4, slope) * 0.25);
-    }
-    if (zone.type === 'base' && h < 12) {
-      const stripe = Math.abs(x) < 3 && (Math.floor(s / 40) % 2 === 0);
-      if (stripe) return tmp.copy(PALETTE.marking);
-      return tmp.copy(Math.floor(s / 120 + 0.5 * Math.sign(x)) % 2 ? PALETTE.concrete : PALETTE.concreteDark);
-    }
-    if (h < 10 + v * 6) return tmp.copy(PALETTE.sand);
-    tmp.copy(PALETTE.grass).lerp(PALETTE.forest, smoothstep(-0.25, 0.45, v));
-    tmp.lerp(PALETTE.rock, smoothstep(0.7, 1.3, slope));
-    return tmp.lerp(PALETTE.snow, smoothstep(430, 560, h + v * 60) * (1 - smoothstep(0.9, 1.4, slope)));
-  }
-
-  function build(index) {
-    const s0 = index * CHUNK;
-    const ds = CHUNK / (ROWS - 1);
-    const nc = us.length;
-    // 法線用に前後1行ずつ余分に高さを取る
-    const H = new Float32Array((ROWS + 2) * nc);
-    for (let j = 0; j < ROWS + 2; j++) {
-      const s = s0 + (j - 1) * ds;
-      for (let i = 0; i < nc; i++) H[j * nc + i] = terrain.heightAt(s, us[i]);
-    }
-    const n = ROWS * nc;
-    const pos = new Float32Array(n * 3);
-    const nrm = new Float32Array(n * 3);
-    const col = new Float32Array(n * 3);
-    const uv = new Float32Array(n * 2);
-    const N = new THREE.Vector3();
-    for (let j = 0; j < ROWS; j++) {
-      const s = s0 + j * ds;
-      rail.frame(s, frame);
-      const zone = zoneAt(s);
-      for (let i = 0; i < nc; i++) {
-        const k = j * nc + i;
-        const x = us[i];
-        const h = H[(j + 1) * nc + i];
-        const i0 = Math.max(0, i - 1), i1 = Math.min(nc - 1, i + 1);
-        const dhdx = (H[(j + 1) * nc + i1] - H[(j + 1) * nc + i0]) / (us[i1] - us[i0]);
-        const dhds = (H[(j + 2) * nc + i] - H[j * nc + i]) / (2 * ds);
-        N.copy(frame.up).addScaledVector(frame.right, -dhdx).addScaledVector(frame.fwd, -dhds).normalize();
-        pos[k * 3] = frame.pos.x + frame.right.x * x;
-        pos[k * 3 + 1] = h;
-        pos[k * 3 + 2] = frame.pos.z + frame.right.z * x;
-        nrm[k * 3] = N.x; nrm[k * 3 + 1] = N.y; nrm[k * 3 + 2] = N.z;
-        const c = colorFor(zone, s, x, h, Math.hypot(dhdx, dhds));
-        col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
-        uv[k * 2] = x / 36;
-        uv[k * 2 + 1] = s / 36;
-      }
-    }
-    const idx = new Uint16Array((ROWS - 1) * (nc - 1) * 6);
-    let t = 0;
-    for (let j = 0; j < ROWS - 1; j++) {
-      for (let i = 0; i < nc - 1; i++) {
-        const a = j * nc + i, b = a + 1, c = a + nc, d = c + 1;
-        idx[t++] = a; idx[t++] = b; idx[t++] = c;
-        idx[t++] = b; idx[t++] = d; idx[t++] = c;
-      }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    geo.computeBoundingSphere();
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.matrixAutoUpdate = false;
-    return mesh;
-  }
-
-  /** 自機の位置に合わせてチャンクを作る・捨てる。1回に作るのは maxBuild 個まで */
-  function update(s, maxBuild = 1) {
-    const first = Math.floor((s - BEHIND) / CHUNK);
-    const last = Math.floor((s + AHEAD) / CHUNK);
-    for (const [i, m] of chunks) {
-      if (i < first || i > last) {
-        group.remove(m);
-        m.geometry.dispose();
-        chunks.delete(i);
-      }
-    }
-    let built = 0;
-    for (let i = first; i <= last && built < maxBuild; i++) {
-      if (chunks.has(i)) continue;
-      const m = build(i);
-      chunks.set(i, m);
-      group.add(m);
-      built++;
-    }
-  }
-
-  function clear() {
-    for (const m of chunks.values()) {
-      group.remove(m);
-      m.geometry.dispose();
-    }
-    chunks.clear();
-  }
-
-  return { group, update, clear, get chunkCount() { return chunks.size; } };
 }
 
 function waveNormalTexture() {
@@ -334,27 +158,90 @@ function waveNormalTexture() {
   return tex;
 }
 
-export function createSea(anisotropy = 4) {
+/**
+ * 海面: 3つの大きさの波を重ね、見る角度で空の映り込みと水の色を混ぜる。
+ * 遠くでは波を弱めて、細かい波のちらつき（白いノイズ）を抑える。
+ */
+export function createSea(anisotropy = 4, sky = null) {
   const geo = new THREE.PlaneGeometry(240000, 240000, 1, 1);
   geo.rotateX(-Math.PI / 2);
   const normalMap = waveNormalTexture();
-  normalMap.repeat.set(1600, 1600);
   normalMap.anisotropy = anisotropy;
-  const mat = new THREE.MeshPhongMaterial({
-    color: '#16466b',
-    specular: '#d8e6f2',
-    shininess: 120,
-    normalMap,
-    normalScale: new THREE.Vector2(0.45, 0.45),
+  normalMap.generateMipmaps = true;
+  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+  const su = sky ? sky.material.uniforms : null;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      normalMap: { value: normalMap },
+      time: { value: 0 },
+      sunDir: su ? su.sunDir : { value: SUN_DIR.clone() },
+      sunColor: su ? su.sunColor : { value: new THREE.Color('#fff1d6') },
+      zenith: su ? su.zenith : { value: new THREE.Color('#074caa') },
+      horizon: su ? su.horizon : { value: new THREE.Color('#a8deff') },
+      deep: { value: new THREE.Color('#0b3a5e') },
+      skyReflect: { value: 1 },
+    },
+    vertexShader: /* glsl */ `
+      #include <fog_pars_vertex>
+      varying vec3 vWorld;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        vec4 mvPosition = viewMatrix * wp;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D normalMap;
+      uniform float time;
+      uniform vec3 sunDir, sunColor, zenith, horizon, deep;
+      uniform float skyReflect;
+      varying vec3 vWorld;
+      #include <fog_pars_fragment>
+      vec2 slopeAt(vec2 uv) {
+        return texture2D(normalMap, uv).xy * 2.0 - 1.0;
+      }
+      void main() {
+        vec3 toEye = cameraPosition - vWorld;
+        float dist = length(toEye);
+        vec3 V = toEye / dist;
+        vec2 p = vWorld.xz;
+        vec2 slope = slopeAt(p / 610.0 + vec2(time * 0.0030, -time * 0.0042)) * 0.2
+                   + slopeAt(p / 150.0 + vec2(time * 0.0105, time * 0.0060)) * 0.16
+                   + slopeAt(p / 43.0 + vec2(-time * 0.0190, time * 0.0120)) * 0.1;
+        // 遠くでは細かい波を弱める（ちらつき防止）
+        float fade = 1.0 - smoothstep(150.0, 1800.0, dist);
+        slope *= 0.22 + 0.78 * fade;
+        vec3 N = normalize(vec3(slope.x, 1.0, slope.y));
+        // 映り込みの強さはほぼ平らな水面として決める（波ごとに白黒が反転してざらつくのを防ぐ）
+        float cosT = clamp(V.y + (slope.x * V.x + slope.y * V.z) * 0.15, 0.0, 1.0);
+        float fres = (0.03 + 0.5 * pow(1.0 - cosT, 5.0)) * skyReflect;
+        vec3 R = reflect(-V, N);
+        // 空の映り込みは波を弱めた法線で（夕方の橙と紫が細かく入り混じってざらつかないように）
+        vec3 Rs = reflect(-V, normalize(vec3(slope.x * 0.45, 1.0, slope.y * 0.45)));
+        vec3 sky = mix(horizon * 0.85, zenith, smoothstep(-0.02, 0.4, Rs.y));
+        // 水の色: 波の斜面で少し明るさを変える
+        float crest = clamp((1.0 - N.y) * 40.0, 0.0, 1.0);
+        vec3 water = deep * (0.9 + 0.5 * crest) + vec3(0.0, 0.025, 0.03) * crest;
+        vec3 col = mix(water, sky * 0.8, fres);
+        // 太陽のきらめき（鋭い芯と柔らかい広がり）
+        float rs = max(dot(R, sunDir), 0.0);
+        col += sunColor * (pow(rs, 900.0) * 9.0 + pow(rs, 140.0) * 0.18) * (0.35 + 0.65 * fade);
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        #include <fog_fragment>
+      }`,
+    fog: true,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.renderOrder = -1;
   mesh.update = (t) => {
-    normalMap.offset.set(t * 0.012, t * 0.007);
+    mat.uniforms.time.value = t;
   };
   return mesh;
 }
-
 function cloudTexture() {
   const rand = mulberry32(3);
   return canvasTexture(128, (ctx, s) => {

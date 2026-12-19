@@ -1,15 +1,17 @@
 // シミュレーション状態（レール座標）を Three.js のシーンに反映する
 import * as THREE from 'three';
-import { createSky, createLights, createRailTerrain, createSea, createClouds, FOG_COLOR, setDaylight } from './env.js';
+import { createSky, createLights, createSea, createClouds, FOG_COLOR, setDaylight } from './env.js';
+import { createRailTerrain } from './terrainmesh.js';
 import {
   createJet, setBurner, createMissileMesh, createDrone, createFighter, createTurret, createMine, createHeavy,
-  createBossBody, createPod, createCore, createRocket, createItem, createObstacle, flashMaterial,
+  createBossBody, createPod, createCore, createRocket, createItem, createObstacle, flashMaterial, setModelQuality,
 } from './models.js';
 import { Effects } from './effects.js';
 import { CombatFx } from './combatfx.js';
 import { RailCamera } from './camera.js';
 import { createStageTerrain } from '../terrain.js';
 import { SHOT } from '../game.js';
+import { ResolutionController, pixelRatioRange } from './resolution.js';
 
 const FACTORY = {
   drone: createDrone, fighter: createFighter, turret: createTurret, mine: createMine, heavy: createHeavy,
@@ -37,25 +39,36 @@ function setFlash(group, on) {
 }
 
 export class GameView {
-  constructor(canvas, { quality = 'auto' } = {}) {
+  /**
+   * quality: 'low' | 'auto' | 'high'。touch: スマホ・タブレット。
+   * antialias: true / false で固定（未指定なら描画倍率の上限から決める）
+   */
+  constructor(canvas, { quality = 'auto', touch = false, antialias = null } = {}) {
     this.canvas = canvas;
     this.quality = quality;
-    const dpr = window.devicePixelRatio || 1;
+    this.touch = touch;
     this.lowQuality = quality === 'low';
+    const range = this.pixelRange();
+    this.res = new ResolutionController({ ...range, adaptive: quality === 'auto' });
+    // MSAA は画素が大きい（倍率が低い）ときだけ使う。高精細画面では画素が細かく、MSAA の負担のほうが大きい
+    this.antialias = antialias ?? (quality !== 'low' && range.max < 1.75);
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: dpr < 2 && quality !== 'low',
+      antialias: this.antialias,
       powerPreference: 'high-performance',
       stencil: false,
     });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.maxPixelRatio = quality === 'low' ? 1 : quality === 'high' ? Math.min(dpr, 2) : Math.min(dpr, 1.75);
-    this.pixelRatio = this.maxPixelRatio;
-    this.minPixelRatio = Math.min(this.maxPixelRatio, 0.65);
+    this.pixelRatio = this.res.ratio;
     this.renderer.setPixelRatio(this.pixelRatio);
     this.aniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    setModelQuality(this.lowQuality);
+    const gl = this.renderer.getContext();
+    this.maxPointSize = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)?.[1] || 256;
+    this.pmrem = this.lowQuality ? null : new THREE.PMREMGenerator(this.renderer);
+    this.envTarget = null;
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.Fog(FOG_COLOR, 700, 5200);
@@ -65,7 +78,7 @@ export class GameView {
     this.sky = createSky();
     this.scene.add(this.sky);
     this.lights = createLights(this.scene);
-    this.sea = createSea(this.aniso);
+    this.sea = createSea(this.aniso, this.sky);
     this.scene.add(this.sea);
     this.clouds = null;
     this.terrain = null;
@@ -97,9 +110,6 @@ export class GameView {
     this.beamBuf = [];
     this.time = 0;
     this.stamp = 0;
-    this.frameTimes = [];
-    this.adaptTimer = 0;
-    this.goodTime = 0;
     this.game = null;
     this.resize();
   }
@@ -118,9 +128,10 @@ export class GameView {
     this.game = game;
     if (this.stage !== game.stage) this.buildStage(game);
     this.terrain.clear();
-    this.terrain.update(game.player.s, 99);
+    this.terrain.update(game.player.s, Infinity);
     this.bossObj.visible = false;
     this.rig.reset();
+    this.res.reset(1500);
   }
 
   buildStage(game) {
@@ -130,7 +141,8 @@ export class GameView {
       this.terrain.clear();
       this.scene.remove(this.terrain.group);
     }
-    this.terrain = createRailTerrain(createStageTerrain(stage, { seed: 7 }), game.rail, { lowQuality: this.lowQuality, anisotropy: this.aniso });
+    const detail = this.lowQuality ? 'low' : this.touch ? 'medium' : 'high';
+    this.terrain = createRailTerrain(createStageTerrain(stage, { seed: 7 }), game.rail, { detail, anisotropy: this.aniso });
     this.scene.add(this.terrain.group);
     if (this.clouds) {
       this.scene.remove(this.clouds);
@@ -156,41 +168,92 @@ export class GameView {
     setDaylight(this, stage.dusk);
     this.scene.fog.near = stage.dusk ? 600 : 800;
     this.scene.fog.far = stage.dusk ? 4700 : 5300;
+    this.updateEnvironment(stage.dusk);
+    this.warmup();
+  }
+
+  /** 敵・アイテム・爆発などのシェーダーを先にコンパイルし、初登場時の引っかかりをなくす */
+  warmup() {
+    const tmp = [];
+    for (const kind of Object.keys(FACTORY)) {
+      const o = this.acquire(kind);
+      o.group.position.set(0, -1e5, 0);
+      tmp.push(o);
+    }
+    const items = ['repair', 'power'].map((k) => createItem(k));
+    const missile = this.getMissileObj();
+    for (const g of items) this.scene.add(g);
+    const flash = flashMaterial();
+    const probe = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), flash);
+    this.scene.add(probe);
+    this.bossObj.visible = true;
+    try {
+      this.renderer.compile(this.scene, this.camera);
+    } finally {
+      this.bossObj.visible = false;
+      this.scene.remove(probe);
+      probe.geometry.dispose();
+      for (const g of items) this.scene.remove(g);
+      this.releaseMissile(missile);
+      for (const o of tmp) this.release(o);
+    }
+  }
+
+  /** 空を映り込み用の環境マップにする（機体・敵の金属感と、空の色に合った陰影） */
+  updateEnvironment(dusk) {
+    if (!this.pmrem) return;
+    const env = new THREE.Scene();
+    const sky = new THREE.Mesh(this.sky.geometry, this.sky.material);
+    sky.scale.setScalar(10);
+    sky.frustumCulled = false;
+    env.add(sky);
+    // 下半分は海の色（空の霞のままだと機体の腹が白っぽく光る）
+    const below = new THREE.Mesh(
+      new THREE.SphereGeometry(9, 24, 8, 0, Math.PI * 2, Math.PI / 2 + 0.03, Math.PI / 2 - 0.03),
+      new THREE.MeshBasicMaterial({ color: dusk ? '#2a2c48' : '#16466a', side: THREE.BackSide, depthTest: false, fog: false }),
+    );
+    below.renderOrder = 1;
+    env.add(below);
+    const target = this.pmrem.fromScene(env, 0.02, 0.1, 100);
+    below.geometry.dispose();
+    below.material.dispose();
+    if (this.envTarget) this.envTarget.dispose();
+    this.envTarget = target;
+    this.scene.environment = target.texture;
+  }
+
+  pixelRange() {
+    return pixelRatioRange({
+      dpr: window.devicePixelRatio || 1,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      quality: this.quality,
+      touch: this.touch,
+    });
   }
 
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
     this.width = w;
     this.height = h;
+    const { min, max } = this.pixelRange();
+    if (min !== this.res.min || max !== this.res.max) this.res.setRange(min, max);
+    else this.res.reset(1000);
+    this.pixelRatio = this.res.ratio;
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
 
-  /** フレーム時間から解像度を自動調整 */
+  /** フレーム間隔から描画解像度を自動調整（判定は resolution.js） */
   adapt(frameMs) {
-    if (this.quality !== 'auto') return;
-    this.frameTimes.push(frameMs);
-    this.adaptTimer += frameMs;
-    if (this.adaptTimer < 1000) return;
-    const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
-    this.frameTimes.length = 0;
-    this.adaptTimer = 0;
-    let pr = this.pixelRatio;
-    if (avg > 21) {
-      pr = Math.max(this.minPixelRatio, pr * 0.85);
-      this.goodTime = 0;
-    } else if (avg < 15) {
-      this.goodTime++;
-      if (this.goodTime >= 3) { pr = Math.min(this.maxPixelRatio, pr * 1.1); this.goodTime = 0; }
-    } else {
-      this.goodTime = 0;
-    }
-    if (Math.abs(pr - this.pixelRatio) > 0.01) {
-      this.pixelRatio = pr;
-      this.renderer.setPixelRatio(pr);
-      this.renderer.setSize(this.width, this.height, false);
-    }
+    if (this.quality === 'fixed') return;
+    const r = this.res.sample(frameMs);
+    if (r === null) return;
+    this.pixelRatio = r;
+    this.renderer.setPixelRatio(r);
+    this.renderer.setSize(this.width, this.height, false);
   }
 
   railQuat(s, out) {
@@ -307,7 +370,7 @@ export class GameView {
     const rail = game.rail;
     const p = game.player;
     const fx = this.effects;
-    this.terrain.update(p.s, 1);
+    this.terrain.update(p.s, 2);
 
     // 自機
     rail.toWorld(p.s, p.x, p.y, this.playerWorld);
@@ -348,8 +411,8 @@ export class GameView {
     fx.update(dt);
     this.combat.update(dt, this.camera);
     const scale = (this.height * this.pixelRatio * this.camera.projectionMatrix.elements[5]) / 2;
-    fx.setScale(scale);
-    this.combat.setScale(scale);
+    fx.setScale(scale, Math.min(this.maxPointSize, 300 * Math.max(1, this.pixelRatio)));
+    this.combat.setScale(scale, this.pixelRatio);
     this.sea.update(this.time);
   }
 

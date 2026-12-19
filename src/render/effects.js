@@ -1,20 +1,52 @@
 // エフェクト: 煙・炎のパーティクル、曳光弾、爆発の閃光
 import * as THREE from 'three';
 import { puffTexture, FOG_COLOR } from './env.js';
+import { createNoise2D, fbm } from '../noise.js';
+import { mulberry32 } from '../util.js';
+
+/** 煙・炎用: ふちがもこもこした柔らかい粒（粒ごとに回転させて使う） */
+export function billowTexture(seed = 5, size = 128) {
+  const noise = createNoise2D(mulberry32(seed));
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = ((x + 0.5) / size) * 2 - 1, v = ((y + 0.5) / size) * 2 - 1;
+      const r = Math.hypot(u, v);
+      const n = fbm(noise, u * 2.4 + 7, v * 2.4 + 3, 4);
+      const edge = 0.62 + n * 0.32;
+      const t = Math.min(1, Math.max(0, (r - edge * 0.45) / Math.max(0.05, 1 - edge * 0.45)));
+      const fall = (1 - t * t * (3 - 2 * t)) * (r < 0.98 ? 1 : 0);
+      const a = fall * (0.78 + 0.3 * fbm(noise, u * 6 + 11, v * 6 - 5, 3));
+      const i = (y * size + x) * 4;
+      data[i] = data[i + 1] = data[i + 2] = 255;
+      data[i + 3] = Math.round(Math.min(1, Math.max(0, a)) * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 const vert = /* glsl */ `
   attribute float size;
   attribute float alpha;
+  attribute float angle;
   attribute vec3 color;
   uniform float scale;
+  uniform float maxSize;
   uniform float fogNear, fogFar;
   varying float vAlpha;
   varying vec3 vColor;
   varying float vFog;
+  varying vec2 vRot;
   void main() {
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
-    gl_PointSize = clamp(size * scale / max(-mv.z, 0.1), 1.0, 384.0);
+    gl_PointSize = clamp(size * scale / max(-mv.z, 0.1), 1.0, maxSize);
+    vRot = vec2(cos(angle), sin(angle));
     // カメラ直前の粒子は画面を覆うので薄くする
     vAlpha = alpha * smoothstep(8.0, 30.0, -mv.z);
     vColor = color;
@@ -27,8 +59,11 @@ const fragSmoke = /* glsl */ `
   varying float vAlpha;
   varying vec3 vColor;
   varying float vFog;
+  varying vec2 vRot;
   void main() {
-    float a = texture2D(map, gl_PointCoord).a * vAlpha;
+    vec2 p = gl_PointCoord - 0.5;
+    vec2 uv = vec2(p.x * vRot.x - p.y * vRot.y, p.x * vRot.y + p.y * vRot.x) + 0.5;
+    float a = texture2D(map, uv).a * vAlpha;
     if (a < 0.01) discard;
     gl_FragColor = vec4(mix(vColor, fogColor, vFog), a * (1.0 - vFog * 0.7));
     #include <tonemapping_fragment>
@@ -40,10 +75,17 @@ const fragFire = /* glsl */ `
   varying float vAlpha;
   varying vec3 vColor;
   varying float vFog;
+  varying vec2 vRot;
   void main() {
-    float a = texture2D(map, gl_PointCoord).a * vAlpha * (1.0 - vFog);
+    vec2 p = gl_PointCoord - 0.5;
+    vec2 uv = vec2(p.x * vRot.x - p.y * vRot.y, p.x * vRot.y + p.y * vRot.x) + 0.5;
+    float tex = texture2D(map, uv).a;
+    float a = tex * vAlpha * (1.0 - vFog);
     if (a < 0.01) discard;
-    gl_FragColor = vec4(vColor * a, a);
+    // 粒の芯ほど白く熱く見せる
+    vec3 c = mix(vColor, vec3(1.0, 0.97, 0.9), smoothstep(0.65, 1.0, tex) * 0.3 * vColor.g);
+    // 半加算: 重なっても真っ白に飛ばず、炎の色が残る
+    gl_FragColor = vec4(c * a * 0.85, a * 0.6);
     #include <colorspace_fragment>
   }`;
 
@@ -61,21 +103,27 @@ class ParticlePool {
     this.a0 = new Float32Array(capacity);
     this.drag = new Float32Array(capacity);
     this.rise = new Float32Array(capacity);
+    this.rot = new Float32Array(capacity);
+    this.spin = new Float32Array(capacity);
+    this.additive = additive;
 
     const geo = new THREE.BufferGeometry();
     this.aPos = new THREE.BufferAttribute(new Float32Array(capacity * 3), 3).setUsage(THREE.DynamicDrawUsage);
     this.aCol = new THREE.BufferAttribute(new Float32Array(capacity * 3), 3).setUsage(THREE.DynamicDrawUsage);
     this.aSize = new THREE.BufferAttribute(new Float32Array(capacity), 1).setUsage(THREE.DynamicDrawUsage);
     this.aAlpha = new THREE.BufferAttribute(new Float32Array(capacity), 1).setUsage(THREE.DynamicDrawUsage);
+    this.aAngle = new THREE.BufferAttribute(new Float32Array(capacity), 1).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position', this.aPos);
     geo.setAttribute('color', this.aCol);
     geo.setAttribute('size', this.aSize);
     geo.setAttribute('alpha', this.aAlpha);
+    geo.setAttribute('angle', this.aAngle);
     geo.setDrawRange(0, 0);
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         map: { value: texture },
         scale: { value: 500 },
+        maxSize: { value: 384 },
         fogNear: { value: 3000 },
         fogFar: { value: 30000 },
         fogColor: { value: FOG_COLOR },
@@ -84,7 +132,9 @@ class ParticlePool {
       fragmentShader: additive ? fragFire : fragSmoke,
       transparent: true,
       depthWrite: false,
-      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      blending: additive ? THREE.CustomBlending : THREE.NormalBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
       fog: false,
     });
     if (additive) this.material.premultipliedAlpha = true;
@@ -106,6 +156,8 @@ class ParticlePool {
     this.a0[i] = a0;
     this.drag[i] = drag;
     this.rise[i] = rise;
+    this.rot[i] = Math.random() * Math.PI * 2;
+    this.spin[i] = (Math.random() - 0.5) * (this.additive ? 3 : 1.2);
   }
 
   update(dt) {
@@ -123,6 +175,7 @@ class ParticlePool {
           this.life[i] = this.life[n]; this.maxLife[i] = this.maxLife[n];
           this.s0[i] = this.s0[n]; this.s1[i] = this.s1[n]; this.a0[i] = this.a0[n];
           this.drag[i] = this.drag[n]; this.rise[i] = this.rise[n];
+          this.rot[i] = this.rot[n]; this.spin[i] = this.spin[n];
         }
         i--;
         continue;
@@ -132,11 +185,15 @@ class ParticlePool {
       P[i * 3] += V[i * 3] * dt; P[i * 3 + 1] += V[i * 3 + 1] * dt; P[i * 3 + 2] += V[i * 3 + 2] * dt;
     }
     this.count = n;
-    const ap = this.aPos.array, ac = this.aCol.array, as = this.aSize.array, aa = this.aAlpha.array;
+    const ap = this.aPos.array, ac = this.aCol.array, as = this.aSize.array, aa = this.aAlpha.array, ag = this.aAngle.array;
+    // 炎は時間とともに 黄白 → 橙 → 暗い赤 に冷える
+    const cool = this.additive ? 1 : 0;
     for (let i = 0; i < n; i++) {
       const t = this.life[i] / this.maxLife[i];
       ap[i * 3] = P[i * 3]; ap[i * 3 + 1] = P[i * 3 + 1]; ap[i * 3 + 2] = P[i * 3 + 2];
-      ac[i * 3] = this.col[i * 3]; ac[i * 3 + 1] = this.col[i * 3 + 1]; ac[i * 3 + 2] = this.col[i * 3 + 2];
+      const k = cool * t;
+      ac[i * 3] = this.col[i * 3] * (1 - k * 0.25); ac[i * 3 + 1] = this.col[i * 3 + 1] * (1 - k * 0.6); ac[i * 3 + 2] = this.col[i * 3 + 2] * (1 - k * 0.85);
+      ag[i] = this.rot[i] + this.spin[i] * this.life[i];
       as[i] = this.s0[i] + (this.s1[i] - this.s0[i]) * Math.sqrt(t);
       aa[i] = this.a0[i] * (1 - t) * Math.min(1, t * 12 + 0.25);
     }
@@ -149,6 +206,9 @@ class ParticlePool {
     this.aSize.addUpdateRange(0, n);
     this.aAlpha.clearUpdateRanges();
     this.aAlpha.addUpdateRange(0, n);
+    this.aAngle.needsUpdate = true;
+    this.aAngle.clearUpdateRanges();
+    this.aAngle.addUpdateRange(0, n);
     this.points.geometry.setDrawRange(0, n);
   }
 
@@ -162,10 +222,10 @@ const rnd = (a, b) => a + Math.random() * (b - a);
 
 export class Effects {
   constructor(scene, { lowQuality = false } = {}) {
-    const tex = puffTexture();
+    const tex = lowQuality ? puffTexture() : null;
     this.low = lowQuality;
-    this.smoke = new ParticlePool(lowQuality ? 1500 : 3000, false, tex);
-    this.fire = new ParticlePool(lowQuality ? 700 : 1400, true, tex);
+    this.smoke = new ParticlePool(lowQuality ? 1500 : 3000, false, tex || billowTexture(5));
+    this.fire = new ParticlePool(lowQuality ? 700 : 1400, true, tex || billowTexture(17));
     scene.add(this.smoke.points, this.fire.points);
 
     // 曳光弾: 線 + 光点
@@ -188,9 +248,12 @@ export class Effects {
     this.flashLevel = 0;
   }
 
-  setScale(scale) {
+  /** scale: 画面上の大きさの係数。maxSize: 粒の最大ピクセル数（高精細画面で近くの爆発が小さく切れないように） */
+  setScale(scale, maxSize = 384) {
     this.smoke.material.uniforms.scale.value = scale;
     this.fire.material.uniforms.scale.value = scale;
+    this.smoke.material.uniforms.maxSize.value = maxSize;
+    this.fire.material.uniforms.maxSize.value = maxSize;
   }
 
   explosion(pos, size = 1, ground = false) {

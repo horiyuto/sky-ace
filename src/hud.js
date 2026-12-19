@@ -70,7 +70,8 @@ export class Hud {
   }
 
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    // 文字がにじまないよう、高精細画面では端末の解像度で描く
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     this.dpr = dpr;
     this.W = window.innerWidth;
     this.H = window.innerHeight;

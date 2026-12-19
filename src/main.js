@@ -30,7 +30,8 @@ function boot() {
 
   let view;
   try {
-    view = new GameView($('gl'), { quality: settings.quality });
+    const aa = params.get('aa');
+    view = new GameView($('gl'), { quality: settings.quality, touch: settings.isTouch, antialias: aa === null ? null : aa === '1' });
   } catch (err) {
     console.error(err);
     $('error').classList.add('show');
@@ -415,7 +416,7 @@ function boot() {
     if (attract && game.ended) startAttract();
 
     if (!paused) view.update(dt);
-    if (!paused && rawMs < 250) view.adapt(rawMs);
+    if (!paused) view.adapt(rawMs);
     view.render();
     const showHud = !attract && (state === 'play' || state === 'pause');
     hud.draw(showHud ? game : null, view, paused ? 0 : dt);
