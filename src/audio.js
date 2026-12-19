@@ -1,6 +1,8 @@
-// 効果音とフライト BGM: Web Audio で合成（音声ファイルなし）
-import { FlightMusic } from './music.js';
+// 効果音と戦闘BGM: Web Audio で合成（音声ファイルなし）
+import { BattleMusic } from './music.js';
 import { VoiceBus, tone, noiseBurst } from './synth.js';
+
+const hz = (midi) => 440 * 2 ** ((midi - 69) / 12);
 
 export class AudioManager {
   constructor({ enabled = true, musicVolume = 'normal' } = {}) {
@@ -8,7 +10,8 @@ export class AudioManager {
     this.enabled = enabled;
     this.musicVolume = musicVolume;
     this.playing = false;
-    this.mission = null;
+    this.stage = null;
+    this.ending = false;
   }
 
   /** ユーザー操作の中で呼ぶ（モバイルの自動再生制限対策） */
@@ -28,8 +31,8 @@ export class AudioManager {
     }
     this.ctx = ctx;
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -12;
-    comp.ratio.value = 3;
+    comp.threshold.value = -14;
+    comp.ratio.value = 4;
     comp.connect(ctx.destination);
     this.master = ctx.createGain();
     this.master.gain.value = this.enabled ? 0.8 : 0;
@@ -37,12 +40,10 @@ export class AudioManager {
     this.effects = new VoiceBus(ctx, this.master);
     this.ui = new VoiceBus(ctx, this.master);
 
-    // ノイズバッファ
     const len = ctx.sampleRate * 2;
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-    // ブラウンノイズ（低音のゴォー）
     this.brown = ctx.createBuffer(1, len, ctx.sampleRate);
     const b = this.brown.getChannelData(0);
     let last = 0;
@@ -51,45 +52,33 @@ export class AudioManager {
       b[i] = last * 3.5;
     }
 
-    // エンジン: ブラウンノイズ + タービン音
+    // エンジン: 低いうなり + 風
     this.engineGain = ctx.createGain();
     this.engineGain.gain.value = 0;
     this.engineGain.connect(this.master);
     const en = this.loopSource(this.brown);
     this.engineFilter = ctx.createBiquadFilter();
     this.engineFilter.type = 'lowpass';
-    this.engineFilter.frequency.value = 400;
+    this.engineFilter.frequency.value = 420;
     en.connect(this.engineFilter).connect(this.engineGain);
-    this.turbine = ctx.createOscillator();
-    this.turbine.type = 'sawtooth';
-    this.turbine.frequency.value = 300;
-    const tf = ctx.createBiquadFilter();
-    tf.type = 'bandpass';
-    tf.frequency.value = 1200;
-    tf.Q.value = 2;
-    this.turbineGain = ctx.createGain();
-    this.turbineGain.gain.value = 0;
-    this.turbine.connect(tf).connect(this.turbineGain).connect(this.master);
-    this.turbine.start();
+    this.hum = ctx.createOscillator();
+    this.hum.type = 'sawtooth';
+    this.hum.frequency.value = 62;
+    const hf = ctx.createBiquadFilter();
+    hf.type = 'lowpass';
+    hf.frequency.value = 260;
+    this.humGain = ctx.createGain();
+    this.humGain.gain.value = 0;
+    this.hum.connect(hf).connect(this.humGain).connect(this.master);
+    this.hum.start();
 
-    // 風切り音
-    const wn = this.loopSource(this.noise);
-    this.windFilter = ctx.createBiquadFilter();
-    this.windFilter.type = 'bandpass';
-    this.windFilter.frequency.value = 800;
-    this.windFilter.Q.value = 0.6;
-    this.windGain = ctx.createGain();
-    this.windGain.gain.value = 0;
-    wn.connect(this.windFilter).connect(this.windGain).connect(this.master);
-
-    // 警報音（ロックオン・ミサイル警報）
-    this.tone = this.makeTone('triangle', 1000);
-    this.alert = this.makeTone('triangle', 1700);
-    this.warn = this.makeTone('triangle', 880);
-    this.music = new FlightMusic(ctx, this.master, this.noise, this.musicVolume);
-    if (this.mission) {
+    // 警告音（シールド低下・ロックオン中）
+    this.alarm = this.makeTone('square', 880);
+    this.lockBeep = this.makeTone('triangle', 1400);
+    this.music = new BattleMusic(ctx, this.master, this.noise, this.musicVolume);
+    if (this.stage) {
       this.resetCues();
-      this.music.reset(this.mission.dusk);
+      this.music.reset();
       this.music.setPlaying(this.playing && !this.ending);
     }
     if (ctx.state !== 'running') this.resume();
@@ -107,9 +96,12 @@ export class AudioManager {
     const o = this.ctx.createOscillator();
     o.type = type;
     o.frequency.value = freq;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 3000;
     const g = this.ctx.createGain();
     g.gain.value = 0;
-    o.connect(g).connect(this.master);
+    o.connect(f).connect(g).connect(this.master);
     o.start();
     return { o, g };
   }
@@ -136,20 +128,19 @@ export class AudioManager {
     param.setTargetAtTime(v, this.ctx.currentTime, tc);
   }
 
-  startSortie(mission) {
+  startStage(stage) {
     this.setPlaying(false);
-    this.mission = mission;
+    this.stage = stage;
     this.ending = false;
     this.resetCues();
-    this.music?.reset(mission.dusk);
+    this.music?.reset();
   }
 
   resetCues() {
-    this.radioUntil = -Infinity;
-    this.killAt = -Infinity;
-    this.warningTime = 0;
-    this.warningKind = 0;
+    this.duckUntil = -Infinity;
+    this.alarmTime = 0;
     this.lockTime = 0;
+    this.killAt = -Infinity;
   }
 
   setPlaying(on) {
@@ -158,30 +149,24 @@ export class AudioManager {
     this.music?.setPlaying(on && !this.ending);
     if (!on && this.ctx) {
       this.effects.clear();
-      this.quietFlight();
+      this.quiet();
       this.resetCues();
     }
   }
 
-  quietFlight() {
+  quiet() {
     this.set(this.engineGain.gain, 0, 0.035);
-    this.set(this.turbineGain.gain, 0, 0.035);
-    this.set(this.windGain.gain, 0, 0.035);
-    this.quietWarnings();
-  }
-
-  quietWarnings() {
-    this.set(this.tone.g.gain, 0, 0.01);
-    this.set(this.alert.g.gain, 0, 0.01);
-    this.set(this.warn.g.gain, 0, 0.01);
+    this.set(this.humGain.gain, 0, 0.035);
+    this.set(this.alarm.g.gain, 0, 0.01);
+    this.set(this.lockBeep.g.gain, 0, 0.01);
   }
 
   burst({ brown = false, ...options }) {
     noiseBurst(this.effects, brown ? this.brown : this.noise, options);
   }
 
-  blip(hz, dur, gain, options) {
-    tone(this.effects, { hz, dur, gain, ...options });
+  blip(freq, dur, gain, options) {
+    tone(this.effects, { hz: freq, dur, gain, ...options });
   }
 
   click() {
@@ -189,93 +174,139 @@ export class AudioManager {
     tone(this.ui, { hz: 1200, endHz: 950, dur: 0.065, gain: 0.095 });
   }
 
-  onEvents(events, game, listener) {
+  boom(size, at, gain = 0.7) {
+    const g = Math.min(0.9, gain * Math.min(size, 2.4));
+    this.burst({ dur: 0.2, gain: g * 0.8, f0: 2600, f1: 260, at });
+    this.burst({ dur: 0.9 + size * 0.5, gain: g, f0: 480, f1: 45, brown: true, at });
+    this.blip(95, 0.4 + size * 0.15, g * 0.5, { endHz: 34, type: 'sine', at, attack: 0.003 });
+  }
+
+  fanfare(success) {
+    const now = this.ctx.currentTime;
+    if (success) {
+      // 勝利: E5 G5 B5 → E6（オリジナルの短いファンファーレ）
+      const seq = [[0, 76, 0.12], [0.13, 79, 0.12], [0.26, 83, 0.12], [0.39, 88, 1.1]];
+      for (const [t, m, d] of seq) {
+        this.blip(hz(m), d, 0.11, { type: 'square', at: now + t, attack: 0.01, hold: d * 0.5, filter: { from: 5000, to: 2000, q: 1 } });
+        this.blip(hz(m) * 1.005, d, 0.08, { type: 'sawtooth', at: now + t, attack: 0.01, hold: d * 0.5, filter: { from: 4000, to: 1600, q: 1 } });
+      }
+      for (const m of [64, 67, 71, 76]) this.blip(hz(m), 1.6, 0.05, { type: 'sawtooth', at: now + 0.39, attack: 0.05, hold: 0.6, filter: { from: 2500, to: 900 } });
+      this.blip(hz(40), 1.6, 0.2, { type: 'sawtooth', at: now + 0.39, attack: 0.01, hold: 0.5, filter: { from: 1200, to: 120, q: 4 } });
+    } else {
+      const seq = [[0, 71, 0.22], [0.24, 70, 0.22], [0.48, 67, 0.22], [0.72, 64, 1.2]];
+      for (const [t, m, d] of seq) this.blip(hz(m), d, 0.1, { type: 'square', at: now + t, attack: 0.01, hold: d * 0.4, filter: { from: 2200, to: 600 } });
+      this.blip(hz(40), 1.8, 0.18, { type: 'sawtooth', at: now + 0.72, attack: 0.02, hold: 0.4, filter: { from: 800, to: 90, q: 3 } });
+    }
+  }
+
+  onEvents(events, game) {
     if (events.some((e) => e.type === 'missionEnd')) {
       this.ending = true;
-      this.music?.setPlaying(false, 0.22);
+      this.music?.setPlaying(false, 0.25);
     }
     if (!this.playing || !this.ctx || this.ctx.state !== 'running') return;
     const p = game.player;
     const now = this.ctx.currentTime;
-    let gunPlayed = 0;
-    let enemyGunPlayed = 0;
+    const near = (at) => Math.max(0.15, 1 - Math.abs(at.s - p.s) / 900);
+    let shot = 0, hit = 0, enemyFire = 0, ping = 0;
     for (const e of events) {
       switch (e.type) {
-        case 'wave':
-          this.burst({ dur: 0.23, gain: 0.13, type: 'bandpass', f0: 360, f1: 1400 });
-          this.blip(e.index ? 392 : 294, 0.24, 0.18);
-          this.blip(e.index === game.mission.waves.length - 1 ? 784 : 587, 0.48, 0.21, { at: now + 0.16, attack: 0.03 });
-          break;
-        case 'missionEnd': {
-          const notes = e.success ? [294, 370, 440, 587] : [392, 311, 233];
-          notes.forEach((hz, i) => this.blip(hz, i === notes.length - 1 ? 1.35 : 0.55, 0.24, {
-            at: now + 0.19 * i, attack: 0.04, hold: i === notes.length - 1 ? 0.43 : 0.14,
-          }));
-          this.blip(e.success ? 147 : 98, 1.65, 0.22, { type: 'sine', attack: 0.14, hold: 0.55, at: now + 0.32 });
-          if (e.success) {
-            this.blip(740, 1.1, 0.10, { at: now + 0.57, attack: 0.18, hold: 0.4 });
-            this.blip(880, 1.1, 0.10, { at: now + 0.57, attack: 0.18, hold: 0.4 });
+        case 'shot':
+          if (shot++ === 0) {
+            // レーザー: 高い音から一気に下がる
+            this.blip(e.power >= 3 ? 1500 : 1900, 0.075, 0.055, { endHz: 420, type: 'square', attack: 0.002, filter: { from: 5200, to: 1200, q: 2 } });
+            if (e.power >= 2) this.blip(980, 0.06, 0.04, { endHz: 300, type: 'sawtooth', attack: 0.002 });
           }
           break;
-        }
-        case 'gun':
-          if (e.plane === p) {
-            if (gunPlayed++ < 2) {
-              this.burst({ dur: 0.06, gain: 0.44, type: 'bandpass', f0: 1700 + Math.random() * 280, f1: 430, q: 1.2 });
-              this.blip(152, 0.045, 0.16, { endHz: 54, type: 'sine', attack: 0.003 });
-            }
-          } else {
-            const d = e.plane.pos.distanceTo(listener);
-            if (d < 1500 && enemyGunPlayed++ < 2) {
-              this.burst({ dur: 0.065, gain: 0.23 / (1 + d / 280), type: 'bandpass', f0: 850, f1: 320 });
-            }
-          }
-          break;
-        case 'missileLaunch': {
-          const d = e.missile.pos.distanceTo(listener);
-          const g = e.player ? 0.56 : 0.45 / (1 + d / 390);
-          this.burst({ dur: 0.85, gain: g, type: 'bandpass', f0: 2900, f1: 400, q: 0.55 });
-          this.blip(245, 0.37, g * 0.4, { endHz: 540, attack: 0.04 });
-          break;
-        }
-        case 'explode': {
-          const d = e.pos.distanceTo(listener);
-          const g = Math.min(0.78, (0.77 * (e.size || 1)) / (1 + d / 450));
-          if (g > 0.01) {
-            const at = now + Math.min(1.25, d / 470);
-            this.burst({ dur: 0.23, gain: g, f0: 2400, f1: 240, at });
-            this.burst({ dur: 1.75, gain: g * 0.9, f0: 410, f1: 45, brown: true, at });
-            this.blip(85, 0.48, g * 0.45, { endHz: 36, type: 'sine', at });
-          }
-          break;
-        }
         case 'hit':
-          if (e.player) {
-            const heavy = e.kind === 'missile';
-            this.burst({ dur: heavy ? 0.64 : 0.13, gain: heavy ? 0.72 : 0.34, f0: 1370, f1: 95 });
-            this.blip(heavy ? 420 : 530, 0.15, heavy ? 0.25 : 0.13, { endHz: 120 });
-          } else if (e.byPlayer) {
-            this.blip(e.kind === 'gun' ? 2050 : 930, 0.1, 0.12, { endHz: e.kind === 'gun' ? 1420 : 1240 });
-          }
+          if (e.by === 'shot' && hit++ === 0) this.blip(2600, 0.035, 0.05, { endHz: 1700, type: 'square', attack: 0.001 });
+          break;
+        case 'ping':
+          if (ping++ === 0) this.blip(3300, 0.06, 0.05, { endHz: 2900, type: 'triangle', attack: 0.001 });
+          break;
+        case 'spark':
+          if (ping++ === 0) this.burst({ dur: 0.05, gain: 0.08, type: 'highpass', f0: 4000, f1: 3000 });
+          break;
+        case 'enemyFire':
+          if (enemyFire++ === 0) this.blip(620, 0.09, 0.035, { endHz: 260, type: 'square', attack: 0.002, filter: { from: 2000, to: 500 } });
           break;
         case 'lock':
-          this.blip(1180, 0.085, 0.17);
-          this.blip(1570, 0.24, 0.20, { at: now + 0.085 });
+          this.blip(900 + e.count * 140, 0.06, 0.09, { type: 'square', attack: 0.002, filter: { from: 4000, to: 2500 } });
           break;
-        case 'radio':
-          if (now > this.radioUntil - 0.65) {
-            this.burst({ dur: 0.15, gain: 0.30, type: 'bandpass', f0: 2500, f1: 1100, q: 1.3 });
-            this.blip(980, 0.09, 0.14, { endHz: 840, type: 'sine' });
+        case 'missile':
+          this.burst({ dur: 0.6, gain: 0.32, type: 'bandpass', f0: 500, f1: 2600, q: 0.7 });
+          this.blip(180, 0.45, 0.08, { endHz: 520, type: 'sawtooth', attack: 0.01, filter: { from: 900, to: 2000 } });
+          break;
+        case 'explode':
+          this.boom(e.size || 1, now, 0.55 * near(e.at));
+          break;
+        case 'kill': {
+          if (e.kind === 'rocket') {
+            this.boom(0.5, now, 0.35);
+            break;
           }
-          this.radioUntil = now + 0.9;
-          break;
-        case 'kill':
-          if (e.by === p && (e.plane.kind === 'ace' || now - this.killAt > 0.18)) {
+          this.boom(e.big ? 2.2 : 0.8, now, (e.big ? 0.8 : 0.45) * near(e.at));
+          if (now - this.killAt > 0.06) {
+            // 撃墜の手応え: チェインが続くほど音が上がる
             this.killAt = now;
-            this.blip(659, 0.22, 0.19);
-            this.blip(988, 0.38, 0.18, { at: now + 0.11 });
-            if (e.plane.kind === 'ace') this.blip(1319, 0.57, 0.20, { at: now + 0.22 });
+            const up = Math.min(e.chain || 1, 8) - 1;
+            this.blip(hz(76 + up * 2), 0.09, 0.07, { type: 'square', attack: 0.002, filter: { from: 5000, to: 2000 } });
+            this.blip(hz(83 + up * 2), 0.14, 0.06, { type: 'square', at: now + 0.06, attack: 0.002, filter: { from: 5000, to: 2000 } });
           }
+          break;
+        }
+        case 'multi':
+          [0, 0.07, 0.14, 0.21].forEach((t, i) => this.blip(hz(79 + i * 4), 0.12, 0.08, { type: 'square', at: now + t, attack: 0.003 }));
+          break;
+        case 'deflect':
+          this.blip(2400, 0.14, 0.09, { endHz: 3200, type: 'sine', attack: 0.002 });
+          break;
+        case 'damage': {
+          const heavy = e.cause === 'beam' || e.cause === 'crash';
+          this.burst({ dur: heavy ? 0.55 : 0.28, gain: heavy ? 0.7 : 0.5, f0: 1500, f1: 90 });
+          this.blip(heavy ? 240 : 330, 0.22, 0.14, { endHz: 70, type: 'sawtooth', attack: 0.002, filter: { from: 1800, to: 200 } });
+          break;
+        }
+        case 'roll':
+          this.burst({ dur: 0.5, gain: 0.22, type: 'bandpass', f0: 380, f1: 2200, q: 1.2 });
+          break;
+        case 'item': {
+          const base = e.kind === 'repair' ? 72 : 76;
+          [0, 4, 7, 12].forEach((iv, i) => this.blip(hz(base + iv), 0.12, 0.08, { type: 'square', at: now + i * 0.06, attack: 0.003, filter: { from: 5000, to: 2500 } }));
+          break;
+        }
+        case 'notice':
+          this.blip(1046, 0.09, 0.045, { type: 'sine', attack: 0.004 });
+          this.blip(1568, 0.16, 0.045, { type: 'sine', at: now + 0.08, attack: 0.004 });
+          break;
+        case 'rocketLaunch':
+          this.burst({ dur: 0.7, gain: 0.25, type: 'bandpass', f0: 300, f1: 1600, q: 0.8 });
+          break;
+        case 'bossWarning':
+          // 警報: 2音を交互に（BGMを下げて目立たせる）
+          this.duckUntil = now + 3.2;
+          for (let i = 0; i < 6; i++) {
+            this.blip(i % 2 ? 660 : 880, 0.42, 0.1, { type: 'square', at: now + i * 0.5, attack: 0.01, hold: 0.25, filter: { from: 2500, to: 1500 } });
+          }
+          break;
+        case 'bossPhase':
+          if (e.phase === 'core') {
+            this.boom(1.6, now, 0.6);
+            this.blip(hz(52), 1.2, 0.15, { endHz: hz(64), type: 'sawtooth', attack: 0.02, filter: { from: 600, to: 2500, q: 3 } });
+          }
+          break;
+        case 'beamWarn':
+          this.blip(220, 1.1, 0.08, { endHz: 1300, type: 'sawtooth', attack: 0.05, filter: { from: 600, to: 4000, q: 4 } });
+          break;
+        case 'beam':
+          this.burst({ dur: 0.9, gain: 0.35, type: 'lowpass', f0: 3000, f1: 400 });
+          this.blip(110, 0.9, 0.14, { endHz: 70, type: 'sawtooth', attack: 0.01, filter: { from: 1500, to: 300 } });
+          break;
+        case 'bossDown':
+          for (let i = 0; i < 4; i++) this.boom(2.4, now + i * 0.3, 0.7);
+          break;
+        case 'missionEnd':
+          this.fanfare(e.success);
           break;
         default:
           break;
@@ -283,52 +314,37 @@ export class AudioManager {
     }
   }
 
-  /** 毎フレーム: 連続音と警報 */
+  /** 毎フレーム: エンジン音・警告音・BGM */
   update(dt, game) {
     if (!this.playing || this.ctx?.state !== 'running') return;
     const p = game.player;
     if (!p.alive) {
-      this.quietFlight();
+      this.quiet();
       return;
     }
-    const thr = p.boost ? 1 : p.brake ? 0.15 : 0.5;
-    this.set(this.engineGain.gain, (this.ending ? 0.08 : 0.18) + thr * 0.25, 0.2);
-    this.set(this.engineFilter.frequency, 250 + thr * 500, 0.3);
-    this.set(this.turbine.frequency, 260 + thr * 220, 0.4);
-    this.set(this.turbineGain.gain, 0.012 + thr * 0.02, 0.3);
-    const sp = Math.min(1, p.speed / 340);
-    this.set(this.windGain.gain, 0.025 + sp * 0.08 + Math.min(0.12, Math.max(0, p.g - 3) * 0.018), 0.2);
-    this.set(this.windFilter.frequency, 500 + sp * 900, 0.3);
+    const now = this.ctx.currentTime;
+    const rolling = p.roll.t >= 0;
+    this.set(this.engineGain.gain, this.ending ? 0.06 : 0.16 + (rolling ? 0.08 : 0), 0.15);
+    this.set(this.engineFilter.frequency, 380 + Math.abs(p.vx) * 3 + Math.abs(p.vy) * 2, 0.2);
+    this.set(this.humGain.gain, this.ending ? 0.01 : 0.035, 0.2);
+    this.set(this.hum.frequency, 58 + Math.abs(p.vx) * 0.12, 0.2);
     if (this.ending) {
-      this.quietWarnings();
+      this.set(this.alarm.g.gain, 0, 0.01);
+      this.set(this.lockBeep.g.gain, 0, 0.01);
       return;
     }
+    this.music.update(game, now < this.duckUntil ? 0.45 : 1);
 
-    // 無線・警報を BGM より優先し、ミサイル警報中は自機のロック音も抑える。
-    const incoming = game.incoming.length > 0;
-    const st = game.targeting;
-    this.music.update(game, incoming ? 0.2 : game.enemyLocking ? 0.34 : this.ctx.currentTime < this.radioUntil ? 0.32
-      : st.locked || st.progress > 0 ? 0.62 : 1);
-    const tracking = st.progress > 0 && !st.locked;
-    const lockPulse = this.lockTime % 0.19 < 0.08;
-    this.lockTime = tracking ? this.lockTime + dt : 0;
-    this.tone.o.frequency.value = st.locked ? 1430 : 1020;
-    this.set(this.tone.g.gain, incoming ? 0 : st.locked ? 0.048 : tracking && lockPulse ? 0.066 : 0, 0.008);
+    // シールドが少ないときの警告音
+    const low = p.shield < 25;
+    this.alarmTime = low ? this.alarmTime + dt : 0;
+    const ph = this.alarmTime % 0.8;
+    this.alarm.o.frequency.value = ph < 0.2 ? 990 : 740;
+    this.set(this.alarm.g.gain, low && ph < 0.4 ? 0.035 : 0, 0.006);
 
-    // ミサイル警報 / ロックされている警告
-    let al = 0, wn = 0;
-    const warning = incoming ? 2 : game.enemyLocking ? 1 : 0;
-    const ph = warning === this.warningKind ? this.warningTime : 0;
-    this.warningKind = warning;
-    this.warningTime = warning ? ph + dt : 0;
-    if (incoming) {
-      const pulse = ph % 0.32;
-      al = pulse < 0.11 ? 0.19 : pulse >= 0.16 && pulse < 0.25 ? 0.16 : 0;
-      this.alert.o.frequency.value = pulse < 0.16 ? 1720 : 1230;
-    } else if (game.enemyLocking) {
-      wn = ph % 0.55 < 0.15 ? 0.12 : 0;
-    }
-    this.set(this.alert.g.gain, al, 0.004);
-    this.set(this.warn.g.gain, wn, 0.004);
+    // ロックオン中の短い電子音
+    this.lockTime = game.lockHeld ? this.lockTime + dt : 0;
+    this.lockBeep.o.frequency.value = 1300 + game.locks.length * 90;
+    this.set(this.lockBeep.g.gain, game.lockHeld && this.lockTime % 0.16 < 0.05 ? 0.03 : 0, 0.005);
   }
 }

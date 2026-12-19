@@ -3,20 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#0b1622">
+<meta name="theme-color" content="#07121f">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="description" content="スマホで遊べる3Dドッグファイト。ブラウザだけで動く空戦アクション。">
-<title>SKY ACE ― 蒼穹の盾</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b1622'/%3E%3Cpath d='M32 8 L38 30 L58 38 L58 43 L38 39 L36 50 L43 55 L43 58 L32 55 L21 58 L21 55 L28 50 L26 39 L6 43 L6 38 L26 30 Z' fill='%237dffa6'/%3E%3C/svg%3E">
+<meta name="description" content="スマホでもPCでも遊べる3Dレールシューティング。ブラウザだけで動きます。">
+<title>SKY ACE ― 3D RAIL SHOOTER</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2307121f'/%3E%3Cpath d='M32 8 L38 30 L58 38 L58 43 L38 39 L36 50 L43 55 L43 58 L32 55 L21 58 L21 55 L28 50 L26 39 L6 43 L6 38 L26 30 Z' fill='%237ff6ff'/%3E%3C/svg%3E">
 <style>
   :root {
-    --hud: #7dffa6;
-    --hud-dim: rgba(125, 255, 166, 0.55);
+    --hud: #7ff6ff;
+    --hud-dim: rgba(127, 246, 255, 0.6);
     --red: #ff4a3d;
     --amber: #ffc23a;
-    --panel: rgba(6, 16, 26, 0.82);
+    --panel: rgba(4, 12, 24, 0.84);
     --sans: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Segoe UI", sans-serif;
     --mono: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
     --sl: env(safe-area-inset-left, 0px);
@@ -26,7 +26,7 @@
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
-    margin: 0; height: 100%; overflow: hidden; background: #0b1622; color: #e9f4ff;
+    margin: 0; height: 100%; overflow: hidden; background: #07121f; color: #e9f4ff;
     font-family: var(--sans);
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     touch-action: none; overscroll-behavior: none;
@@ -49,38 +49,45 @@
   }
   .screen.show { display: flex; }
   .panel {
-    background: var(--panel); border: 1px solid rgba(125, 255, 166, 0.35); border-radius: 14px;
+    background: var(--panel); border: 1px solid rgba(127, 246, 255, 0.35); border-radius: 14px;
     padding: 20px 24px; max-width: 620px; width: 100%; margin: auto;
     box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
   }
   .panel h2 { margin: 0 0 12px; font-size: 20px; letter-spacing: 0.06em; color: var(--hud); }
   .btns { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 16px; }
   .btn {
-    min-width: 132px; padding: 12px 20px; font-size: 16px; font-weight: 700; letter-spacing: 0.06em;
-    color: #04140a; background: var(--hud); border: none; border-radius: 10px; cursor: pointer;
+    min-width: 132px; padding: 12px 20px; font-size: 16px; font-weight: 800; letter-spacing: 0.06em;
+    color: #02121a; background: var(--hud); border: none; border-radius: 10px; cursor: pointer;
     box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
   }
   .btn.sub { background: rgba(255, 255, 255, 0.1); color: #e9f4ff; border: 1px solid rgba(255, 255, 255, 0.25); }
   .btn:active { transform: translateY(1px); filter: brightness(0.92); }
+  .btn[hidden] { display: none; }
 
-  #title { background: linear-gradient(180deg, rgba(5, 12, 22, 0.15) 0%, rgba(5, 12, 22, 0.05) 45%, rgba(5, 12, 22, 0.7) 100%); }
-  #title .wrap { text-align: center; margin: auto; }
+  #title { background: linear-gradient(180deg, rgba(3, 8, 18, 0.25) 0%, rgba(3, 8, 18, 0.05) 40%, rgba(3, 8, 18, 0.75) 100%); }
+  #title .wrap { text-align: center; margin: auto; width: 100%; max-width: 560px; }
   .logo {
     font-family: var(--sans); font-weight: 900; font-style: italic; letter-spacing: 0.12em;
     font-size: clamp(44px, 12vmin, 96px); line-height: 1; margin: 0;
-    background: linear-gradient(180deg, #ffffff 0%, #cfe9ff 55%, #7fb2db 100%);
+    background: linear-gradient(180deg, #ffffff 0%, #c8f7ff 55%, #59b8e0 100%);
     -webkit-background-clip: text; background-clip: text; color: transparent;
-    filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.55));
+    filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.6));
   }
-  .tagline { margin: 8px 0 22px; font-size: clamp(14px, 3.4vmin, 20px); letter-spacing: 0.4em; color: #d8ecff; text-shadow: 0 2px 6px #000; }
-  #title .btns { flex-direction: column; align-items: center; }
-  #title .btn { min-width: 220px; }
-  .foot { margin-top: 18px; font-size: 12px; color: rgba(233, 244, 255, 0.75); text-shadow: 0 1px 3px #000; }
-
-  #briefing .code { font-family: var(--mono); color: var(--hud-dim); font-size: 13px; letter-spacing: 0.2em; }
-  #briefing h2 { font-size: 22px; margin-top: 4px; }
-  #brief-text { margin: 0; padding-left: 1.2em; line-height: 1.75; font-size: 15px; }
-  #brief-control { margin-top: 12px; font-size: 13px; color: var(--amber); }
+  .tagline { margin: 8px 0 20px; font-size: clamp(12px, 3vmin, 17px); letter-spacing: 0.45em; color: #d8f6ff; text-shadow: 0 2px 6px #000; font-family: var(--mono); }
+  .stages { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .stage-btn {
+    display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 14px 10px; cursor: pointer;
+    border-radius: 12px; border: 2px solid rgba(127, 246, 255, 0.7); color: #fff;
+    background: linear-gradient(180deg, rgba(10, 40, 66, 0.88), rgba(4, 14, 28, 0.92));
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  }
+  .stage-btn b { font-family: var(--mono); font-size: 20px; letter-spacing: 0.08em; color: var(--hud); }
+  .stage-btn span { font-size: 15px; font-weight: 700; }
+  .stage-btn small { font-size: 12px; color: #c9dbe8; font-family: var(--mono); }
+  .stage-btn.dusk { border-color: rgba(255, 160, 110, 0.8); background: linear-gradient(180deg, rgba(70, 30, 40, 0.88), rgba(24, 10, 22, 0.92)); }
+  .stage-btn.dusk b { color: #ffb48a; }
+  .stage-btn:active { transform: translateY(1px); filter: brightness(1.1); }
+  .foot { margin-top: 16px; font-size: 12px; color: rgba(233, 244, 255, 0.82); text-shadow: 0 1px 3px #000; line-height: 1.6; }
   .record { margin: 8px 0 0; font-size: 13px; color: #c8dcec; }
   .record[data-improved="true"] { color: #ffd84a; font-weight: 800; }
 
@@ -93,27 +100,26 @@
   .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
   .row .label { font-size: 15px; }
   .row .label small { display: block; font-size: 12px; color: rgba(233, 244, 255, 0.6); margin-top: 2px; }
-  .seg { display: flex; border: 1px solid rgba(125, 255, 166, 0.45); border-radius: 8px; overflow: hidden; flex-shrink: 0; }
+  .seg { display: flex; border: 1px solid rgba(127, 246, 255, 0.45); border-radius: 8px; overflow: hidden; flex-shrink: 0; }
   .seg button { background: transparent; color: #e9f4ff; border: none; padding: 8px 12px; font-size: 14px; cursor: pointer; }
-  .seg button + button { border-left: 1px solid rgba(125, 255, 166, 0.3); }
-  .seg button.on, .seg button[aria-pressed="true"] { background: var(--hud); color: #04140a; font-weight: 800; }
+  .seg button + button { border-left: 1px solid rgba(127, 246, 255, 0.3); }
+  .seg button.on, .seg button[aria-pressed="true"] { background: var(--hud); color: #02121a; font-weight: 800; }
   #music-volume button { padding-inline: 8px; }
-  #briefing .seg { margin-bottom: 16px; }
-  #briefing .seg button { flex: 1; padding: 12px 4px; cursor: pointer; }
   #tilt-note { font-size: 12px; color: var(--amber); margin-top: 6px; }
 
-  #pause .panel, #result .panel { text-align: center; max-width: 440px; }
-  #result-head { font-size: 24px; font-weight: 900; letter-spacing: 0.08em; margin: 0; }
+  #pause .panel, #result .panel { text-align: center; max-width: 460px; }
+  #result-head { font-size: 26px; font-weight: 900; letter-spacing: 0.08em; margin: 0; font-family: var(--mono); }
   #result-head.ok { color: var(--hud); }
   #result-head.ng { color: var(--red); }
-  #result-reason { margin: 6px 0 12px; color: #fff; }
-  .stats { display: grid; grid-template-columns: 1fr auto; gap: 6px 18px; text-align: left; font-family: var(--mono); font-size: 15px; margin: 0 auto; max-width: 300px; }
+  #result-reason { margin: 6px 0 12px; color: #fff; min-height: 1em; }
+  .stats { display: grid; grid-template-columns: 1fr auto; gap: 5px 18px; text-align: left; font-family: var(--mono); font-size: 15px; margin: 0 auto; max-width: 320px; }
   .stats dt { color: var(--hud-dim); }
   .stats dd { margin: 0; text-align: right; }
-  #r-rank { font-size: 34px; font-weight: 900; color: var(--hud); }
+  .stats .total { font-size: 19px; font-weight: 900; color: #fff; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.2); }
+  #r-rank { font-size: 38px; font-weight: 900; color: var(--hud); }
   #r-rank[data-rank="S"] { color: #ffd84a; }
   #r-rank[data-rank="-"] { color: var(--red); }
-  .rank-row { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 10px; font-family: var(--mono); }
+  .rank-row { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 8px; font-family: var(--mono); }
 
   #error .panel { text-align: center; }
   #error.show { display: flex; }
@@ -129,51 +135,49 @@
   #controls { position: fixed; inset: 0; z-index: 5; display: none; pointer-events: none; }
   body.touch[data-state="play"] #controls { display: block; }
   #controls > * { pointer-events: auto; }
-  #stick-zone { position: absolute; left: 0; bottom: 0; width: 46%; height: 78%; touch-action: none; }
+  #stick-zone { position: absolute; left: 0; bottom: 0; width: 50%; height: 80%; touch-action: none; }
   body.mode-tilt #stick-zone { display: none; }
   #stick-base {
-    position: absolute; left: calc(var(--sl) + 19vmin); top: calc(100% - var(--sb) - 22vmin); width: 30vmin; height: 30vmin;
+    position: absolute; left: calc(var(--sl) + 20vmin); top: calc(100% - var(--sb) - 22vmin); width: 30vmin; height: 30vmin;
     max-width: 170px; max-height: 170px; min-width: 104px; min-height: 104px;
     transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none;
-    border: 2px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.06); opacity: 0.55;
+    border: 2px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.06); opacity: 0.6;
   }
-  #stick-base.active { opacity: 1; border-color: rgba(125, 255, 166, 0.6); }
+  #stick-base.active { opacity: 1; border-color: rgba(127, 246, 255, 0.7); }
   #stick-knob {
     position: absolute; left: 50%; top: 50%; width: 42%; height: 42%; border-radius: 50%;
     transform: translate(-50%, -50%); background: rgba(255, 255, 255, 0.35); border: 2px solid rgba(255, 255, 255, 0.6);
   }
-  #stick-base.active #stick-knob { background: rgba(125, 255, 166, 0.45); border-color: var(--hud); }
+  #stick-base.active #stick-knob { background: rgba(127, 246, 255, 0.45); border-color: var(--hud); }
   #controls .stick-hint {
-    position: absolute; left: calc(var(--sl) + 19vmin); bottom: calc(var(--sb) + 3vmin); transform: translateX(-50%);
-    font-size: 11px; color: rgba(255, 255, 255, 0.55); pointer-events: none; white-space: nowrap;
+    position: absolute; left: calc(var(--sl) + 20vmin); bottom: calc(var(--sb) + 3vmin); transform: translateX(-50%);
+    font-size: 11px; color: rgba(255, 255, 255, 0.6); pointer-events: none; white-space: nowrap;
   }
   body.mode-tilt #controls .stick-hint { display: none; }
 
   .tbtn {
-    position: absolute; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.45);
-    background: linear-gradient(#102c43a8, #071625db); box-shadow: inset 0 0 0 3px #ffffff12, 0 2px 8px #00132844;
-    color: #fff; font-weight: 800; letter-spacing: 0.04em;
+    position: absolute; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.5);
+    background: linear-gradient(#0e2a40b0, #061420e0); box-shadow: inset 0 0 0 3px #ffffff12, 0 2px 8px #00132844;
+    color: #fff; font-weight: 900; letter-spacing: 0.04em;
     display: flex; align-items: center; justify-content: center; flex-direction: column; line-height: 1.1;
-    touch-action: none; padding: 0; font-size: clamp(11px, 3.2vmin, 15px);
+    touch-action: none; padding: 0; font-size: clamp(12px, 3.4vmin, 16px);
   }
-  .tbtn small { font-size: 10px; margin-top: 3px; font-weight: 600; opacity: 0.8; }
-  .tbtn.active { background: rgba(125, 255, 166, 0.45); border-color: var(--hud); transform: scale(0.96); }
-  #btn-gun { right: calc(var(--sr) + 3vmin); bottom: calc(var(--sb) + 4vmin); width: 22vmin; height: 22vmin; max-width: 110px; max-height: 110px; min-width: 72px; min-height: 72px; border-color: rgba(255, 220, 120, 0.7); }
-  #btn-msl { right: calc(var(--sr) + 27vmin); bottom: calc(var(--sb) + 3vmin); width: 18vmin; height: 18vmin; max-width: 92px; max-height: 92px; min-width: 62px; min-height: 62px; border-color: rgba(255, 120, 100, 0.8); }
-  #btn-tgt { right: calc(var(--sr) + 27vmin); bottom: calc(var(--sb) + 24vmin); width: 14vmin; height: 14vmin; max-width: 70px; max-height: 70px; min-width: 50px; min-height: 50px; }
-  #btn-boost, #btn-brake { border-radius: 14px; width: 15vmin; max-width: 78px; min-width: 56px; }
-  #btn-boost { right: calc(var(--sr) + 6vmin); bottom: calc(var(--sb) + 30vmin); height: 13vmin; max-height: 66px; min-height: 48px; border-color: rgba(120, 200, 255, 0.75); }
-  #btn-brake { right: calc(var(--sr) + 6vmin); bottom: calc(var(--sb) + 45vmin); height: 10vmin; max-height: 52px; min-height: 40px; }
-  /* 傾き操作では左手でスロットル */
-  body.mode-tilt #btn-boost { right: auto; left: calc(var(--sl) + 4vmin); bottom: calc(var(--sb) + 5vmin); height: 20vmin; max-height: 100px; width: 18vmin; max-width: 92px; }
-  body.mode-tilt #btn-brake { right: auto; left: calc(var(--sl) + 4vmin); bottom: calc(var(--sb) + 28vmin); height: 13vmin; max-height: 66px; width: 18vmin; max-width: 92px; }
+  .tbtn small { font-size: 10px; margin-top: 3px; font-weight: 600; opacity: 0.85; }
+  .tbtn.active { background: rgba(127, 246, 255, 0.45); border-color: var(--hud); transform: scale(0.96); }
+  /* 右手: 大きい MSL（長押しロック）、その上に ROLL。自動連射オフなら SHOT も出す */
+  #btn-msl { right: calc(var(--sr) + 4vmin); bottom: calc(var(--sb) + 5vmin); width: 23vmin; height: 23vmin; max-width: 116px; max-height: 116px; min-width: 76px; min-height: 76px; border-color: rgba(255, 194, 58, 0.85); }
+  #btn-roll { right: calc(var(--sr) + 7vmin); bottom: calc(var(--sb) + 31vmin); width: 17vmin; height: 17vmin; max-width: 86px; max-height: 86px; min-width: 60px; min-height: 60px; border-color: rgba(127, 246, 255, 0.85); }
+  #btn-shot { display: none; right: calc(var(--sr) + 29vmin); bottom: calc(var(--sb) + 4vmin); width: 21vmin; height: 21vmin; max-width: 106px; max-height: 106px; min-width: 70px; min-height: 70px; border-color: rgba(255, 255, 255, 0.8); }
+  body.manual-fire #btn-shot { display: flex; }
+  /* 傾き操作では左手で ROLL */
+  body.mode-tilt #btn-roll { right: auto; left: calc(var(--sl) + 5vmin); bottom: calc(var(--sb) + 6vmin); width: 22vmin; height: 22vmin; max-width: 110px; max-height: 110px; }
 
-  .topbtns { position: absolute; right: calc(var(--sr) + 2vmin); top: calc(var(--st) + 15vmin); display: flex; gap: 8px; pointer-events: none; }
+  .topbtns { position: absolute; right: calc(var(--sr) + 2vmin); top: calc(var(--st) + 2vmin); display: flex; gap: 8px; pointer-events: none; }
   .topbtns .tbtn { position: static; width: 44px; height: 44px; border-radius: 10px; font-size: 12px; pointer-events: auto; }
   #btn-recal { display: none; }
   body.mode-tilt #btn-recal { display: flex; }
 
-  /* PC: タッチ操作なし。一時停止だけマウスで押せるようにする */
+  /* PC: 一時停止だけマウスで押せるようにする */
   #pc-pause {
     position: fixed; z-index: 6; right: 12px; bottom: 12px; display: none;
     background: rgba(0, 0, 0, 0.4); color: #fff; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer;
@@ -181,21 +185,21 @@
   body:not(.touch)[data-state="play"] #pc-pause { display: block; }
 
   @media (orientation: portrait) {
-    #stick-base, #controls .stick-hint { left: calc(var(--sl) + 22vmin); }
-    #stick-base { top: calc(100% - var(--sb) - 25vmin); opacity: .85; background: #081f3380; border-color: #bfe9ff88; }
+    #stick-base, #controls .stick-hint { left: calc(var(--sl) + 24vmin); }
+    #stick-base { top: calc(100% - var(--sb) - 26vmin); opacity: .85; background: #081f3380; border-color: #bfe9ff88; }
     #controls .stick-hint { color: white; text-shadow: 0 1px 3px black; }
-    #btn-tgt { right: calc(var(--sr) + 29vmin); bottom: calc(var(--sb) + 26vmin); }
-    #btn-msl { right: calc(var(--sr) + 28vmin); bottom: calc(var(--sb) + 4vmin); }
-    #btn-brake { bottom: calc(var(--sb) + 46vmin); }
+    #stick-zone { height: 60%; }
+    #btn-roll { bottom: calc(var(--sb) + 33vmin); }
+    #btn-shot { right: calc(var(--sr) + 30vmin); bottom: calc(var(--sb) + 30vmin); }
   }
 
   @media (max-height: 430px) {
     .panel { padding: 14px 18px; }
     .panel h2 { margin-bottom: 8px; }
-    #brief-text { font-size: 14px; line-height: 1.6; }
-    .tagline { margin-bottom: 14px; }
-    #title .btn { padding: 10px 18px; }
-    .btns { margin-top: 12px; }
+    .tagline { margin-bottom: 12px; }
+    .stage-btn { padding: 10px 8px; }
+    .btns { margin-top: 10px; }
+    .stats { font-size: 14px; gap: 3px 18px; }
   }
 </style>
 </head>
@@ -208,16 +212,13 @@
   <div id="stick-zone">
     <div id="stick-base"><div id="stick-knob"></div></div>
   </div>
-  <div class="stick-hint">左側をドラッグして操縦</div>
-  <button class="tbtn" id="btn-gun">GUN<small>機銃</small></button>
-  <button class="tbtn" id="btn-msl">MSL<small>ミサイル</small></button>
-  <button class="tbtn" id="btn-tgt">TGT<small>切替</small></button>
-  <button class="tbtn" id="btn-boost">BOOST<small>加速</small></button>
-  <button class="tbtn" id="btn-brake">BRAKE<small>減速</small></button>
+  <div class="stick-hint">左側をドラッグして移動</div>
+  <button class="tbtn" id="btn-shot">SHOT<small>連射</small></button>
+  <button class="tbtn" id="btn-msl">MSL<small>長押しロック</small></button>
+  <button class="tbtn" id="btn-roll">ROLL<small>回避</small></button>
   <div class="topbtns">
-    <button class="tbtn" id="btn-pause" aria-label="一時停止">II</button>
-    <button class="tbtn" id="btn-cam" aria-label="視点切替">CAM</button>
     <button class="tbtn" id="btn-recal" aria-label="傾き補正">補正</button>
+    <button class="tbtn" id="btn-pause" aria-label="一時停止">II</button>
   </div>
 </div>
 <button id="pc-pause" onclick="window.__skyace && window.__skyace.pause()">II 一時停止 (Esc)</button>
@@ -225,31 +226,16 @@
 <section class="screen show" id="title">
   <div class="wrap">
     <h1 class="logo">SKY ACE</h1>
-    <p class="tagline">蒼穹の盾</p>
+    <p class="tagline">3D RAIL SHOOTER</p>
+    <div class="stages">
+      <button class="stage-btn" id="btn-stage1"><b>STAGE 1</b><span id="stage1-name">昼の海峡</span><small id="best1">BEST —</small></button>
+      <button class="stage-btn dusk" id="btn-stage2"><b>STAGE 2</b><span id="stage2-name">夕暮れの峡谷</span><small id="best2">BEST —</small></button>
+    </div>
     <div class="btns">
-      <button class="btn" id="btn-start">出撃</button>
       <button class="btn sub" id="btn-settings">設定</button>
       <button class="btn sub" id="btn-howto">遊び方</button>
     </div>
-    <p class="foot">スマホは縦・横対応 ／ PC はキーボードで操作</p>
-  </div>
-</section>
-
-<section class="screen" id="briefing">
-  <div class="panel">
-    <div class="seg" role="group" aria-label="任務選択">
-      <button id="btn-day">昼間 ／ 10分</button>
-      <button id="btn-dusk">夕暮れ ／ 7分</button>
-    </div>
-    <div class="code" id="brief-code"></div>
-    <h2 id="brief-title"></h2>
-    <ul id="brief-text"></ul>
-    <p class="record" id="brief-best"></p>
-    <div id="brief-control"></div>
-    <div class="btns">
-      <button class="btn" id="btn-sortie">出撃する</button>
-      <button class="btn sub" id="btn-brief-back">戻る</button>
-    </div>
+    <p class="foot" id="control-line"></p>
   </div>
 </section>
 
@@ -257,17 +243,17 @@
   <div class="panel">
     <h2>設定</h2>
     <div class="row">
-      <div class="label">操縦方法<small>傾き: スマホを傾けて操縦 ／ スティック: 画面左をドラッグ</small></div>
+      <div class="label">操作方法<small>スティック: 画面左をドラッグ ／ 傾き: スマホを傾けて移動</small></div>
       <div class="seg"><button data-set="mode" data-val="stick">スティック</button><button data-set="mode" data-val="tilt">傾き</button></div>
     </div>
     <div id="tilt-note">※ 傾き操作はジャイロ搭載のスマホ・タブレットで使えます</div>
     <div class="row">
-      <div class="label">上下反転<small>オン: 下に倒す／手前に傾けると機首下げ</small></div>
+      <div class="label">上下反転<small>オン: 下に入れると上に動く（飛行機の操縦かん式）</small></div>
       <div class="seg"><button data-set="invert" data-val="false">オフ</button><button data-set="invert" data-val="true">オン</button></div>
     </div>
     <div class="row">
-      <div class="label">操縦補助<small>ロール入力がないとき主翼を自動で水平に戻す</small></div>
-      <div class="seg"><button data-set="assist" data-val="true">オン</button><button data-set="assist" data-val="false">オフ</button></div>
+      <div class="label">自動連射<small>オン: ずっと弾を撃ち続ける（移動とミサイルに集中できる）</small></div>
+      <div class="seg"><button data-set="autoFire" data-val="true">オン</button><button data-set="autoFire" data-val="false">オフ</button></div>
     </div>
     <div class="row">
       <div class="label">画質<small>自動は端末の性能に合わせて解像度を調整</small></div>
@@ -291,30 +277,25 @@
 <section class="screen" id="howto">
   <div class="panel howto">
     <h2>遊び方</h2>
-    <p>空域に侵入した敵戦闘機を全機撃墜すればミッション成功。最終波には赤い尾翼のエース機が現れます。撃墜される・墜落する・作戦空域（レーダーの円）から 12 秒以上離れる・制限時間切れで失敗です。</p>
+    <p>機体は自動で前へ進みます。上下左右に動いて敵を照準（○）に重ねて撃ち、岩や建物をよけながら進もう。最後に待つ巨大要塞を倒せばステージクリア。シールドがなくなると失敗です。</p>
     <h3>スマホ</h3>
     <table>
-      <tr><td>スティック操作</td><td>画面左側をドラッグ。下に引くと機首上げ、左右でロール</td></tr>
-      <tr><td>傾き操作</td><td>手前に傾けると機首上げ、左右に傾けてロール。「補正」で基準姿勢をリセット</td></tr>
-      <tr><td>GUN（長押し）</td><td>機銃。照準近くの ◇ ピパーに敵を重ねて撃つ</td></tr>
-      <tr><td>MSL</td><td>ミサイル。四角の枠が赤くなり「LOCK」が出たら発射</td></tr>
-      <tr><td>TGT</td><td>ターゲット切替</td></tr>
-      <tr><td>BOOST / BRAKE</td><td>加速 / 減速（減速中は旋回が鋭くなる）</td></tr>
-      <tr><td>CAM / II</td><td>視点切替 / 一時停止</td></tr>
+      <tr><td>移動</td><td>画面左側をドラッグ（設定で「傾き」にするとスマホを傾けて移動）</td></tr>
+      <tr><td>射撃</td><td>自動連射（設定でオフにすると SHOT ボタン）</td></tr>
+      <tr><td>MSL（長押し）</td><td>押している間に照準内の敵をロック（最大6体）、離すと誘導ミサイル。ロックなしで押すと爆風ミサイル</td></tr>
+      <tr><td>ROLL</td><td>ローリング。横にすばやく動き、敵弾をはじく</td></tr>
+      <tr><td>II</td><td>一時停止</td></tr>
     </table>
     <h3>PC（キーボード）</h3>
     <table>
-      <tr><td>W / S（↑ / ↓）</td><td>機首下げ / 機首上げ</td></tr>
-      <tr><td>A / D（← / →）</td><td>ロール</td></tr>
-      <tr><td>Q / E</td><td>ラダー（ヨー）</td></tr>
-      <tr><td>Space</td><td>機銃</td></tr>
-      <tr><td>F / Enter</td><td>ミサイル</td></tr>
-      <tr><td>R</td><td>ターゲット切替</td></tr>
-      <tr><td>Shift / Ctrl・X</td><td>加速 / 減速</td></tr>
-      <tr><td>C / Esc</td><td>視点切替 / 一時停止</td></tr>
+      <tr><td>W A S D ／ 矢印</td><td>移動</td></tr>
+      <tr><td>Space ／ J</td><td>連射（押している間）</td></tr>
+      <tr><td>F ／ K（長押し）</td><td>ロックオン → 離して誘導ミサイル</td></tr>
+      <tr><td>Shift ／ L</td><td>ローリング（Q / E で左右を指定）</td></tr>
+      <tr><td>Esc ／ P</td><td>一時停止</td></tr>
     </table>
     <h3>コツ</h3>
-    <p>ミサイル警報（MISSILE）が鳴ったら、ブーストしながら急旋回して振り切ろう。敵の背後に回り込むとロックオンしやすくなります。</p>
+    <p>敵を続けて倒すとチェインでスコアが最大8倍。緑のアイテム（白い十字）でシールド回復、オレンジのアイテム（光る輪）でレーザーが強化されます。ボスのビームは赤い円が出た場所に来るので、円から離れよう。</p>
     <div class="btns"><button class="btn" id="btn-howto-close">閉じる</button></div>
   </div>
 </section>
@@ -333,19 +314,23 @@
 
 <section class="screen" id="result">
   <div class="panel">
-    <h2 id="result-head">MISSION ACCOMPLISHED</h2>
+    <h2 id="result-head">STAGE CLEAR</h2>
     <div id="result-reason"></div>
     <dl class="stats">
-      <dt>撃墜数</dt><dd id="r-kills">-</dd>
+      <dt>撃墜</dt><dd id="r-kills">-</dd>
+      <dt>命中率</dt><dd id="r-hit">-</dd>
+      <dt>最大チェイン</dt><dd id="r-chain">-</dd>
+      <dt>残りシールド</dt><dd id="r-shield">-</dd>
       <dt>タイム</dt><dd id="r-time">-</dd>
-      <dt>機体耐久</dt><dd id="r-hp">-</dd>
-      <dt>ミサイル使用</dt><dd id="r-msl">-</dd>
-      <dt>スコア</dt><dd id="r-score">-</dd>
+      <dt>撃墜スコア</dt><dd id="r-base">-</dd>
+      <dt>ボーナス</dt><dd id="r-bonus">-</dd>
+      <dt class="total">SCORE</dt><dd class="total" id="r-score">-</dd>
     </dl>
     <div class="rank-row"><span>RANK</span><span id="r-rank">-</span></div>
     <p class="record" id="r-best"></p>
     <div class="btns">
-      <button class="btn" id="btn-again">再挑戦</button>
+      <button class="btn" id="btn-again">もう一度</button>
+      <button class="btn sub" id="btn-from-boss" hidden>ボス戦から</button>
       <button class="btn sub" id="btn-result-title">タイトルへ</button>
     </div>
   </div>

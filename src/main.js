@@ -1,8 +1,7 @@
 // エントリポイント: 画面遷移・メインループ・入力/描画/音のつなぎ込み
 import { Game } from './game.js';
-import { createTerrain } from './terrain.js';
-import { stepFlight } from './flight.js';
-import { MISSION, DUSK, formatTime, rankFor } from './mission.js';
+import { STAGES, formatTime } from './stage.js';
+import { createAutopilot } from './autopilot.js';
 import { createRecords } from './records.js';
 import { GameView } from './render/view.js';
 import { Hud } from './hud.js';
@@ -15,21 +14,23 @@ const DEBUG = params.get('debug');
 const AUTOPILOT = params.get('autopilot') === '1';
 const RECORD_ELIGIBLE = !AUTOPILOT && DEBUG !== 'win' && DEBUG !== 'lose';
 const SEED = params.has('seed') ? Number(params.get('seed')) : null;
-const SCREENS = ['title', 'settings', 'howto', 'briefing', 'pause', 'result'];
+const START_STAGE = Math.min(STAGES.length, Math.max(1, Number(params.get('stage')) || 1)) - 1;
+const SCREENS = ['title', 'settings', 'howto', 'pause', 'result'];
 const randomSeed = () => (Math.random() * 0x7fffffff) >>> 0;
 const points = (score) => `${score.toLocaleString('ja-JP')} pt`;
-const bestLabel = (score) => score ? `${points(score)}（RANK ${rankFor(score, true)}）` : '未記録';
 
 function boot() {
   const settings = loadSettings();
-  if (params.get('touch') === '1') settings.isTouch = true;
+  if (params.get('touch') === '1') {
+    settings.isTouch = true;
+    settings.autoFire = true;
+  }
   const body = document.body;
   body.classList.toggle('touch', settings.isTouch);
 
-  const terrain = createTerrain({ seed: 7 });
   let view;
   try {
-    view = new GameView($('gl'), terrain, { quality: settings.quality });
+    view = new GameView($('gl'), { quality: settings.quality });
   } catch (err) {
     console.error(err);
     $('error').classList.add('show');
@@ -37,7 +38,6 @@ function boot() {
     return;
   }
   const hud = new Hud($('hud'));
-  hud.touch = settings.isTouch;
   const audio = new AudioManager({ enabled: settings.sound, musicVolume: settings.musicVolume });
   const records = createRecords();
   const input = new InputManager({
@@ -46,12 +46,9 @@ function boot() {
     stickBase: $('stick-base'),
     stickKnob: $('stick-knob'),
     buttons: {
-      gun: $('btn-gun'),
-      missile: $('btn-msl'),
-      target: $('btn-tgt'),
-      boost: $('btn-boost'),
-      brake: $('btn-brake'),
-      camera: $('btn-cam'),
+      shot: $('btn-shot'),
+      lock: $('btn-msl'),
+      roll: $('btn-roll'),
       pause: $('btn-pause'),
     },
     settings,
@@ -59,8 +56,8 @@ function boot() {
 
   let state = 'title';
   let game = null;
-  let mission = MISSION;
   let attract = true;
+  let attractIndex = 0;
   let playTime = 0;
   let calibrated = false;
   let tiltWait = 0; // 傾き操作を選んでからセンサー値を待っている時間
@@ -81,9 +78,30 @@ function boot() {
     audio.setPlaying(s === 'play');
   }
 
+  function controlLine() {
+    if (!settings.isTouch) return '移動 WASD / 矢印 ・ 連射 Space ・ ロック&ミサイル F（長押し） ・ ローリング Shift';
+    const move = settings.mode === 'tilt' ? '移動 スマホを傾ける' : '移動 画面左をドラッグ';
+    const fire = settings.autoFire ? '射撃は自動' : '射撃 SHOT';
+    return `${move} ・ ${fire} ・ MSL 長押しでロック ・ ROLL で回避`;
+  }
+
   function applyMode() {
     body.classList.toggle('mode-tilt', settings.mode === 'tilt');
     body.classList.toggle('mode-stick', settings.mode !== 'tilt');
+    body.classList.toggle('manual-fire', !settings.autoFire);
+    hud.touch = settings.isTouch;
+    hud.mode = settings.mode;
+    hud.autoFire = settings.autoFire;
+    $('control-line').textContent = controlLine();
+  }
+
+  function refreshTitle() {
+    STAGES.forEach((st, i) => {
+      const best = records.best(st);
+      $(`best${i + 1}`).textContent = best ? `BEST ${best.toLocaleString('ja-JP')}` : 'BEST —';
+      $(`stage${i + 1}-name`).textContent = st.title.replace(/^STAGE \d+\s*/, '');
+    });
+    $('control-line').textContent = controlLine();
   }
 
   function toast(text, ms = 2600) {
@@ -124,44 +142,41 @@ function boot() {
 
   // ---------- ゲーム開始・終了 ----------
   function startAttract() {
-    game = new Game({ seed: randomSeed(), terrain, autopilot: true, invulnerable: true });
+    const stage = STAGES[attractIndex++ % STAGES.length];
+    game = new Game({ seed: randomSeed(), stage, autopilot: createAutopilot({ skill: 1 }), invulnerable: true });
     attract = true;
     view.setGame(game);
-    view.rig.mode = 'chase';
     hud.reset();
   }
 
   function toTitle() {
     setState('title');
+    refreshTitle();
     show('title');
     startAttract();
   }
 
-  function openBriefing() {
-    audio.init();
-    audio.click();
-    $('brief-code').textContent = mission.code;
-    $('brief-title').textContent = mission.title;
-    $('btn-day').setAttribute('aria-pressed', mission === MISSION);
-    $('btn-dusk').setAttribute('aria-pressed', mission === DUSK);
-    const list = $('brief-text');
-    list.textContent = '';
-    for (const line of mission.briefing) {
-      const li = document.createElement('li');
-      li.textContent = line;
-      list.appendChild(li);
-    }
-    $('brief-best').textContent = `自己ベスト：${bestLabel(records.best(mission))}`;
-    $('brief-control').textContent = settings.isTouch
-      ? settings.mode === 'tilt'
-        ? '操作: 傾き操作（出撃時の構え方が基準になります）'
-        : '操作: 仮想スティック（画面左側をドラッグ）'
-      : '操作: キーボード（W/S 機首下げ/上げ・A/D ロール・Space 機銃・F ミサイル）';
-    setState('briefing');
-    show('briefing');
+  function startStage(stage, { fromBoss = false } = {}) {
+    game = new Game({
+      seed: SEED ?? randomSeed(),
+      stage,
+      autopilot: AUTOPILOT ? createAutopilot({ skill: 1 }) : null,
+      fromBoss,
+    });
+    audio.startStage(stage);
+    attract = false;
+    view.setGame(game);
+    hud.startStage(stage, { fromBoss });
+    playTime = 0;
+    calibrated = false;
+    tiltWait = 0;
+    debugDone = false;
+    lastResult = null;
+    show(null);
+    setState('play');
   }
 
-  function sortie() {
+  function sortie(index, opts) {
     audio.init();
     audio.click();
     // iOS では許可ダイアログをユーザー操作の直後に出す必要があるため最初に要求する
@@ -176,24 +191,7 @@ function boot() {
         }
       });
     }
-    startMission();
-  }
-
-  function startMission() {
-    game = new Game({ seed: SEED ?? randomSeed(), terrain, autopilot: AUTOPILOT, mission });
-    audio.startSortie(game.mission);
-    attract = false;
-    view.setGame(game);
-    view.rig.mode = 'chase';
-    hud.reset();
-    hud.message('交戦開始', undefined, 2.2, true);
-    playTime = 0;
-    calibrated = false;
-    tiltWait = 0;
-    debugDone = false;
-    lastResult = null;
-    show(null);
-    setState('play');
+    startStage(STAGES[index], opts);
   }
 
   function pause() {
@@ -212,24 +210,32 @@ function boot() {
 
   function showResult(r) {
     lastResult = r;
-    $('result-head').textContent = r.success ? 'MISSION ACCOMPLISHED' : 'MISSION FAILED';
+    $('result-head').textContent = r.success ? 'STAGE CLEAR' : 'GAME OVER';
     $('result-head').className = r.success ? 'ok' : 'ng';
-    $('result-reason').textContent = r.success ? '全敵機撃墜' : r.reason || '';
+    $('result-reason').textContent = r.success ? game.stage.title : r.reason || '';
     $('r-kills').textContent = `${r.kills} / ${r.total}`;
+    $('r-hit').textContent = `${Math.round(r.hitRate * 100)}%`;
+    $('r-chain').textContent = `×${r.maxChain}`;
+    $('r-shield').textContent = `${r.shield}%`;
     $('r-time').textContent = formatTime(r.time);
-    $('r-hp').textContent = `${Math.round(r.hp)}%`;
-    $('r-msl').textContent = String(r.missilesUsed);
-    $('r-score').textContent = String(r.score);
+    const bonus = r.bonus.clear + r.bonus.shield + r.bonus.accuracy;
+    $('r-base').textContent = (r.score - bonus).toLocaleString('ja-JP');
+    $('r-bonus').textContent = r.success ? `+${bonus.toLocaleString('ja-JP')}` : '—';
+    $('r-bonus').title = r.success ? `クリア ${r.bonus.clear} / シールド ${r.bonus.shield} / 命中率 ${r.bonus.accuracy}` : '';
+    $('r-score').textContent = r.score.toLocaleString('ja-JP');
     $('r-rank').textContent = r.rank;
     $('r-rank').dataset.rank = r.rank;
-    const record = records.submit(game.mission, r, RECORD_ELIGIBLE);
+    $('btn-from-boss').hidden = !(r.reachedBoss && !r.success);
+    const eligible = RECORD_ELIGIBLE && !r.fromBoss;
+    const record = records.submit(game.stage, r, eligible);
     const best = $('r-best');
     best.dataset.improved = record.improved;
     if (record.improved) {
       const heading = record.previous ? `自己ベスト更新！ +${points(record.best - record.previous)}` : '初クリア・自己ベスト登録！';
       best.textContent = `${heading} ／ ${points(record.best)}${record.saved ? '' : '（今回の起動中のみ）'}`;
     } else {
-      best.textContent = `自己ベスト：${bestLabel(record.best)}${RECORD_ELIGIBLE ? '' : '（記録対象外のプレイ）'}`;
+      const note = r.fromBoss ? '（ボス戦からのプレイは記録対象外）' : eligible ? '' : '（記録対象外のプレイ）';
+      best.textContent = `自己ベスト：${record.best ? points(record.best) : '未記録'}${note}`;
     }
     setState('result');
     show('result');
@@ -258,15 +264,13 @@ function boot() {
       if (key === 'sound') audio.setEnabled(val);
       if (key === 'musicVolume') audio.setMusicVolume(val);
       audio.click();
-      if (key === 'mode') {
-        applyMode();
-        if (val === 'tilt') {
-          input.requestTilt().then((ok) => {
-            if (!ok) toast('傾きセンサーの許可が得られませんでした');
-            else { calibrated = false; tiltWait = 0; }
-          });
-        }
+      if (key === 'mode' && val === 'tilt') {
+        input.requestTilt().then((ok) => {
+          if (!ok) toast('傾きセンサーの許可が得られませんでした');
+          else { calibrated = false; tiltWait = 0; }
+        });
       }
+      applyMode();
       if (key === 'quality' && val !== prevQuality) toast('画質の変更は再読み込み後に反映されます');
       refreshSettings();
     });
@@ -283,41 +287,38 @@ function boot() {
     show(settingsReturn);
   }
 
-  function retry() {
+  function retry(fromBoss = false) {
     audio.init();
     audio.click();
     enterFullscreen();
-    startMission();
+    startStage(game.stage, { fromBoss });
   }
 
   // ---------- ボタン ----------
   const on = (id, fn) => $(id).addEventListener('click', (e) => { e.preventDefault(); fn(); });
-  on('btn-start', openBriefing);
-  on('btn-day', () => { mission = MISSION; openBriefing(); });
-  on('btn-dusk', () => { mission = DUSK; openBriefing(); });
+  on('btn-stage1', () => sortie(0));
+  on('btn-stage2', () => sortie(1));
   on('btn-settings', () => { audio.init(); audio.click(); openSettings('title'); });
   on('btn-howto', () => { audio.init(); audio.click(); show('howto'); });
   on('btn-howto-close', () => { audio.click(); show('title'); });
   on('btn-settings-close', closeSettings);
-  on('btn-sortie', sortie);
-  on('btn-brief-back', () => { audio.click(); setState('title'); show('title'); });
   on('btn-resume', () => { audio.click(); resume(); });
-  on('btn-retry', retry);
+  on('btn-retry', () => retry(false));
   on('btn-pause-settings', () => { audio.click(); openSettings('pause'); });
   on('btn-quit', () => { audio.click(); toTitle(); });
-  on('btn-again', retry);
+  on('btn-again', () => retry(false));
+  on('btn-from-boss', () => retry(true));
   on('btn-result-title', () => { audio.click(); toTitle(); });
   $('btn-recal').addEventListener('pointerdown', (e) => {
     e.preventDefault();
-    if (input.calibrate()) hud.message('基準姿勢をリセット', undefined, 1.2);
+    if (input.calibrate()) hud.notice('傾きの基準をリセット', 1.2);
   });
 
   window.addEventListener('keydown', (e) => {
     if (e.repeat || (e.target instanceof HTMLButtonElement && e.code === 'Enter')) return;
     if (state === 'pause' && (e.code === 'Escape' || e.code === 'KeyP')) resume();
-    else if (state === 'title' && e.code === 'Enter') openBriefing();
-    else if (state === 'briefing' && e.code === 'Enter') sortie();
-    else if (state === 'result' && e.code === 'Enter') retry();
+    else if (state === 'title' && $('title').classList.contains('show') && e.code === 'Enter') sortie(0);
+    else if (state === 'result' && e.code === 'Enter') retry(false);
   });
   function unlockAudio(e) {
     if (e.isTrusted && state === 'play' && audio.ctx?.state !== 'running') audio.init();
@@ -345,22 +346,8 @@ function boot() {
     for (let i = 0; i < n; i++) game.step(h, controls);
   }
 
-  // リザルト表示中の背景: 生存機はそのまま飛び続ける
-  function cosmetic(dt) {
-    const p = game.player;
-    for (const pl of game.planes) {
-      if (pl.removed || !pl.alive) continue;
-      if (pl === p) {
-        const agl = p.pos.y - terrain.groundAt(p.pos.x, p.pos.z);
-        stepFlight(p, { pitch: agl < 600 ? 0.5 : 0, roll: 0, yaw: 0, assist: true }, dt);
-      } else {
-        pl.pos.addScaledVector(pl.vel, dt);
-      }
-    }
-  }
-
   function tiltChecks(dt) {
-    if (settings.mode !== 'tilt' || calibrated) return;
+    if (settings.mode !== 'tilt' || calibrated || !settings.isTouch) return;
     if (input.hasTiltData()) {
       input.calibrate();
       calibrated = true;
@@ -375,12 +362,19 @@ function boot() {
   }
 
   function debugHooks() {
-    if (!DEBUG || playTime < 1.5 || game.phase !== 'combat') return;
+    if (!DEBUG || debugDone || playTime < 1.5) return;
     if (DEBUG === 'win') {
-      for (const e of game.enemies) if (e.alive) game.kill(e, game.player, 'missile');
-    } else if (DEBUG === 'lose' && !debugDone) {
+      if (!game.boss) {
+        game.cursor = game.stage.script.length;
+        game.player.s = Math.max(game.player.s, game.stage.bossAt);
+      } else if (game.boss.phase !== 'enter') {
+        for (const part of game.boss.parts) if (part.alive) game.killEnemy(part, 'debug');
+        game.killEnemy(game.boss.core, 'debug');
+        debugDone = true;
+      }
+    } else if (DEBUG === 'lose') {
       debugDone = true;
-      game.damage(game.player, 999, null, 'missile');
+      game.hurt(999, 'debug', game.player);
     }
   }
 
@@ -397,17 +391,15 @@ function boot() {
         pause();
       } else {
         playTime += dt;
-        if (input.consume('missile')) game.requestMissile();
-        if (input.consume('target')) game.requestSwitch();
-        if (input.consume('camera')) view.rig.cycle();
         tiltChecks(dt);
         debugHooks();
         stepGame(dt, input.read());
       }
     } else if (attract) {
       stepGame(dt, {});
-    } else if (state === 'result') {
-      cosmetic(dt);
+    } else if (state === 'result' && game.player.alive) {
+      // リザルトの背景では景色だけ流し続ける
+      game.player.s += game.railSpeed * dt;
     }
 
     const paused = state === 'pause';
@@ -416,22 +408,23 @@ function boot() {
       view.onEvents(events);
       if (!attract) {
         hud.onEvents(events, game);
-        audio.onEvents(events, game, view.camera.position);
+        audio.onEvents(events, game);
         for (const e of events) if (e.type === 'result' && state === 'play') showResult(e.result);
       }
     }
     if (attract && game.ended) startAttract();
 
-    if (!paused) view.update(dt, { orbit: false });
+    if (!paused) view.update(dt);
     if (!paused && rawMs < 250) view.adapt(rawMs);
     view.render();
     const showHud = !attract && (state === 'play' || state === 'pause');
-    hud.draw(showHud ? game : null, view, paused ? 0 : dt, { paused, cockpit: view.rig.mode === 'cockpit' });
+    hud.draw(showHud ? game : null, view, paused ? 0 : dt);
     audio.update(dt, game);
   }
 
   applyMode();
   updateInsets();
+  refreshTitle();
   startAttract();
   setState('title');
   show('title');
@@ -443,10 +436,11 @@ function boot() {
     get game() { return game; },
     get state() { return state; },
     get lastResult() { return lastResult; },
-    view, hud, audio, input, settings,
-    startMission, toTitle, pause, resume, openBriefing, sortie,
+    view, hud, audio, input, settings, records,
+    startStage: (index = 0, opts) => startStage(STAGES[index], opts),
+    toTitle, pause, resume, sortie,
   };
-  if (params.get('start') === '1') startMission();
+  if (params.get('start') === '1') startStage(STAGES[START_STAGE], { fromBoss: params.get('boss') === '1' });
 }
 
 boot();

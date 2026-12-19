@@ -99,6 +99,7 @@ export function setDaylight({ scene, lights, sky, clouds }, dusk) {
   lights.sun.position.copy(u.sunDir.value).multiplyScalar(1000);
   lights.sun.color.set(dusk ? '#ffab6e' : '#fff3dd');
   lights.hemi.color.set(dusk ? '#a69edb' : '#cfe3ff');
+  if (lights.fill) lights.fill.color.set(dusk ? '#c7a6d8' : '#dfe9ff');
 }
 
 export function createLights(scene) {
@@ -108,7 +109,12 @@ export function createLights(scene) {
   sun.position.copy(SUN_DIR).multiplyScalar(1000);
   scene.add(sun);
   scene.add(sun.target);
-  return { hemi, sun };
+  // 後ろ上からの補助光（太陽が正面にあっても敵や障害物が真っ黒にならないように）
+  const fill = new THREE.DirectionalLight('#dfe9ff', 1.1);
+  fill.position.set(250, 600, 900);
+  scene.add(fill);
+  scene.add(fill.target);
+  return { hemi, sun, fill };
 }
 
 function detailTexture() {
@@ -141,77 +147,155 @@ const PALETTE = {
   shallow: C('#9a8b62'),
   grass: C('#5f7f37'),
   forest: C('#34502a'),
-  dry: C('#8a8450'),
   rock: C('#6f675c'),
-  highRock: C('#857f78'),
   snow: C('#f1f4f8'),
+  canyonA: C('#a5704a'),
+  canyonB: C('#c48f62'),
+  canyonFloor: C('#6f5a45'),
+  concrete: C('#6d727b'),
+  concreteDark: C('#4f535b'),
+  marking: C('#d9a43a'),
 };
 
-export function createTerrainMesh(terrain, anisotropy = 4) {
-  const { segments, cell, heights, size } = terrain;
-  const n = segments + 1;
-  const half = size / 2;
-  const pos = new Float32Array(n * n * 3);
-  const uv = new Float32Array(n * n * 2);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const k = j * n + i;
-      pos[k * 3] = -half + i * cell;
-      pos[k * 3 + 1] = heights[k];
-      pos[k * 3 + 2] = -half + j * cell;
-      uv[k * 2] = i * 0.5;
-      uv[k * 2 + 1] = j * 0.5;
-    }
+/**
+ * レールに沿った地形。自機の前後だけチャンク単位で作り、後ろに流れたものは捨てる。
+ * 地形の高さはレール座標で決まっているので、ボス戦が長引いても地面が途切れない。
+ */
+export function createRailTerrain(terrain, rail, { lowQuality = false, anisotropy = 4 } = {}) {
+  const CHUNK = 300;
+  const ROWS = lowQuality ? 13 : 21;
+  const AHEAD = 5400, BEHIND = 300;
+  const us = [];
+  const cols = lowQuality ? 30 : 42;
+  for (let i = 0; i <= cols; i++) {
+    const u = -1 + (2 * i) / cols;
+    us.push(Math.sign(u) * Math.pow(Math.abs(u), 1.7) * 1400);
   }
-  // heightAt と同じ三角形分割: (a,c,b) と (b,c,d)
-  const idx = new Uint32Array(segments * segments * 6);
-  let t = 0;
-  for (let j = 0; j < segments; j++) {
-    for (let i = 0; i < segments; i++) {
-      const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-      idx[t++] = a; idx[t++] = c; idx[t++] = b;
-      idx[t++] = b; idx[t++] = c; idx[t++] = d;
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  geo.setIndex(new THREE.BufferAttribute(idx, 1));
-  geo.computeVertexNormals();
-
-  const nrm = geo.attributes.normal.array;
-  const col = new Float32Array(n * n * 3);
-  const rand = mulberry32(5);
-  const nz = createNoise2D(rand);
-  const tmp = new THREE.Color();
-  for (let k = 0; k < n * n; k++) {
-    const h = heights[k];
-    const x = pos[k * 3], z = pos[k * 3 + 2];
-    const up = nrm[k * 3 + 1];
-    const v = nz(x / 1800, z / 1800);
-    if (h < 0) {
-      tmp.copy(PALETTE.shallow).lerp(PALETTE.sand, smoothstep(-60, 0, h));
-    } else if (h < 22 + v * 10) {
-      tmp.copy(PALETTE.sand);
-    } else {
-      tmp.copy(PALETTE.grass).lerp(PALETTE.forest, smoothstep(-0.25, 0.45, v));
-      tmp.lerp(PALETTE.dry, smoothstep(0.35, 0.8, nz(x / 900 + 40, z / 900)) * 0.6);
-      tmp.lerp(PALETTE.rock, smoothstep(0.9, 0.72, up));
-      tmp.lerp(PALETTE.highRock, smoothstep(950, 1400, h + v * 150));
-      const snow = smoothstep(1500, 1700, h + v * 180) * smoothstep(0.62, 0.8, up);
-      tmp.lerp(PALETTE.snow, snow);
-    }
-    col[k * 3] = tmp.r; col[k * 3 + 1] = tmp.g; col[k * 3 + 2] = tmp.b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  geo.computeBoundingSphere();
-
+  const nz = createNoise2D(mulberry32(5));
   const map = detailTexture();
   map.anisotropy = anisotropy;
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.matrixAutoUpdate = false;
-  return mesh;
+  const group = new THREE.Group();
+  const chunks = new Map();
+  const frame = { pos: new THREE.Vector3(), fwd: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3() };
+  const tmp = new THREE.Color();
+
+  function zoneAt(s) {
+    const zs = terrain.zones;
+    let i = 0;
+    while (i + 1 < zs.length && zs[i + 1].from <= s) i++;
+    return zs[i];
+  }
+
+  function colorFor(zone, s, x, h, slope) {
+    const v = nz(s / 700, x / 700);
+    if (h < 0.5) return tmp.copy(PALETTE.shallow).lerp(PALETTE.sand, smoothstep(-40, 0, h));
+    if (zone.type === 'canyon') {
+      if (h < 8) return tmp.copy(PALETTE.canyonFloor);
+      const band = Math.floor((h + v * 14) / 22) % 2;
+      tmp.copy(band ? PALETTE.canyonA : PALETTE.canyonB);
+      return tmp.lerp(PALETTE.rock, smoothstep(0.4, 1.4, slope) * 0.25);
+    }
+    if (zone.type === 'base' && h < 12) {
+      const stripe = Math.abs(x) < 3 && (Math.floor(s / 40) % 2 === 0);
+      if (stripe) return tmp.copy(PALETTE.marking);
+      return tmp.copy(Math.floor(s / 120 + 0.5 * Math.sign(x)) % 2 ? PALETTE.concrete : PALETTE.concreteDark);
+    }
+    if (h < 10 + v * 6) return tmp.copy(PALETTE.sand);
+    tmp.copy(PALETTE.grass).lerp(PALETTE.forest, smoothstep(-0.25, 0.45, v));
+    tmp.lerp(PALETTE.rock, smoothstep(0.7, 1.3, slope));
+    return tmp.lerp(PALETTE.snow, smoothstep(430, 560, h + v * 60) * (1 - smoothstep(0.9, 1.4, slope)));
+  }
+
+  function build(index) {
+    const s0 = index * CHUNK;
+    const ds = CHUNK / (ROWS - 1);
+    const nc = us.length;
+    // 法線用に前後1行ずつ余分に高さを取る
+    const H = new Float32Array((ROWS + 2) * nc);
+    for (let j = 0; j < ROWS + 2; j++) {
+      const s = s0 + (j - 1) * ds;
+      for (let i = 0; i < nc; i++) H[j * nc + i] = terrain.heightAt(s, us[i]);
+    }
+    const n = ROWS * nc;
+    const pos = new Float32Array(n * 3);
+    const nrm = new Float32Array(n * 3);
+    const col = new Float32Array(n * 3);
+    const uv = new Float32Array(n * 2);
+    const N = new THREE.Vector3();
+    for (let j = 0; j < ROWS; j++) {
+      const s = s0 + j * ds;
+      rail.frame(s, frame);
+      const zone = zoneAt(s);
+      for (let i = 0; i < nc; i++) {
+        const k = j * nc + i;
+        const x = us[i];
+        const h = H[(j + 1) * nc + i];
+        const i0 = Math.max(0, i - 1), i1 = Math.min(nc - 1, i + 1);
+        const dhdx = (H[(j + 1) * nc + i1] - H[(j + 1) * nc + i0]) / (us[i1] - us[i0]);
+        const dhds = (H[(j + 2) * nc + i] - H[j * nc + i]) / (2 * ds);
+        N.copy(frame.up).addScaledVector(frame.right, -dhdx).addScaledVector(frame.fwd, -dhds).normalize();
+        pos[k * 3] = frame.pos.x + frame.right.x * x;
+        pos[k * 3 + 1] = h;
+        pos[k * 3 + 2] = frame.pos.z + frame.right.z * x;
+        nrm[k * 3] = N.x; nrm[k * 3 + 1] = N.y; nrm[k * 3 + 2] = N.z;
+        const c = colorFor(zone, s, x, h, Math.hypot(dhdx, dhds));
+        col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
+        uv[k * 2] = x / 36;
+        uv[k * 2 + 1] = s / 36;
+      }
+    }
+    const idx = new Uint16Array((ROWS - 1) * (nc - 1) * 6);
+    let t = 0;
+    for (let j = 0; j < ROWS - 1; j++) {
+      for (let i = 0; i < nc - 1; i++) {
+        const a = j * nc + i, b = a + 1, c = a + nc, d = c + 1;
+        idx[t++] = a; idx[t++] = b; idx[t++] = c;
+        idx[t++] = b; idx[t++] = d; idx[t++] = c;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.matrixAutoUpdate = false;
+    return mesh;
+  }
+
+  /** 自機の位置に合わせてチャンクを作る・捨てる。1回に作るのは maxBuild 個まで */
+  function update(s, maxBuild = 1) {
+    const first = Math.floor((s - BEHIND) / CHUNK);
+    const last = Math.floor((s + AHEAD) / CHUNK);
+    for (const [i, m] of chunks) {
+      if (i < first || i > last) {
+        group.remove(m);
+        m.geometry.dispose();
+        chunks.delete(i);
+      }
+    }
+    let built = 0;
+    for (let i = first; i <= last && built < maxBuild; i++) {
+      if (chunks.has(i)) continue;
+      const m = build(i);
+      chunks.set(i, m);
+      group.add(m);
+      built++;
+    }
+  }
+
+  function clear() {
+    for (const m of chunks.values()) {
+      group.remove(m);
+      m.geometry.dispose();
+    }
+    chunks.clear();
+  }
+
+  return { group, update, clear, get chunkCount() { return chunks.size; } };
 }
 
 function waveNormalTexture() {
@@ -290,7 +374,10 @@ function cloudTexture() {
   });
 }
 
-export function createClouds({ count = 520, seed = 9, fogNear = 6000, fogFar = 26000 } = {}) {
+/**
+ * 雲。place(rand) で雲のかたまりの中心 { x, y, z, spread, size } を決める（省略時は広い範囲の高い雲）。
+ */
+export function createClouds({ count = 520, seed = 9, fogNear = 6000, fogFar = 26000, place = null } = {}) {
   const rand = mulberry32(seed);
   const base = new THREE.PlaneGeometry(1, 1);
   const geo = new THREE.InstancedBufferGeometry();
@@ -300,16 +387,18 @@ export function createClouds({ count = 520, seed = 9, fogNear = 6000, fogFar = 2
   const offs = [], scales = [], shades = [];
   let placed = 0;
   while (placed < count) {
-    const cx = (rand() - 0.5) * 34000, cz = (rand() - 0.5) * 34000;
-    const cy = 1700 + rand() * 2300;
+    const c = place ? place(rand) : {
+      x: (rand() - 0.5) * 34000, z: (rand() - 0.5) * 34000, y: 1700 + rand() * 2300, spread: 500 + rand() * 900, size: 1,
+    };
     const puffs = 6 + Math.floor(rand() * 12);
-    const spread = 500 + rand() * 900;
+    const spread = c.spread;
+    const size = c.size ?? 1;
     for (let i = 0; i < puffs && placed < count; i++, placed++) {
       const dx = (rand() - 0.5) * spread * 2, dz = (rand() - 0.5) * spread;
-      const dy = (rand() - 0.3) * 430;
-      offs.push(cx + dx, cy + dy, cz + dz);
-      scales.push(620 + rand() * 780);
-      shades.push(clamp(0.78 + (dy + 60) / 400, 0.72, 1.05));
+      const dy = (rand() - 0.3) * 430 * size;
+      offs.push(c.x + dx, c.y + dy, c.z + dz);
+      scales.push((620 + rand() * 780) * size);
+      shades.push(clamp(0.78 + (dy / size + 60) / 400, 0.72, 1.05));
     }
   }
   geo.setAttribute('offset', new THREE.InstancedBufferAttribute(new Float32Array(offs), 3));

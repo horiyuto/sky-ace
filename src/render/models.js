@@ -1,11 +1,10 @@
-// プロシージャル機体モデル（外部アセットなし）
+// プロシージャルモデル（外部アセットなし）: 自機・敵・ボス・障害物・アイテム
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const SCHEMES = {
   player: { body: '#d0e1ee', belly: '#a7b3c0', accent: '#244a78', tail: '#245bb0', glass: '#175979' },
-  fighter: { body: '#5c5f5c', belly: '#7c7f7a', accent: '#3b3e3b', tail: '#4a4d48', glass: '#151b20' },
-  ace: { body: '#26272b', belly: '#3a3b40', accent: '#121214', tail: '#a01818', glass: '#0d1014' },
+  fighter: { body: '#3a3c42', belly: '#4a4c52', accent: '#1d1e22', tail: '#b3201a', glass: '#ff5a2a' },
 };
 
 function part(geo, color) {
@@ -207,4 +206,386 @@ export function createMissileMesh() {
   flame.scale.set(0.5, 0.5, 2.6);
   group.add(flame);
   return group;
+}
+
+// ---------------- 敵・ボス・障害物・アイテム ----------------
+
+function cached(key, build) {
+  if (!geoCache.has(key)) {
+    const g = build();
+    g.computeBoundingSphere();
+    geoCache.set(key, g);
+  }
+  return geoCache.get(key);
+}
+
+function lambert() {
+  if (!matCache.has('lambert')) matCache.set('lambert', new THREE.MeshLambertMaterial({ vertexColors: true }));
+  return matCache.get('lambert');
+}
+
+/** 自発光（霧で消えにくい目印用） */
+export function glowMaterial(color) {
+  const key = `glow:${color}`;
+  if (!matCache.has(key)) matCache.set(key, new THREE.MeshBasicMaterial({ color, fog: false }));
+  return matCache.get(key);
+}
+
+export function flashMaterial() {
+  if (!matCache.has('flash')) matCache.set('flash', new THREE.MeshBasicMaterial({ color: '#ffffff', fog: false }));
+  return matCache.get('flash');
+}
+
+function mesh(geo, mat) {
+  const m = new THREE.Mesh(geo, mat);
+  m.userData.baseMat = mat;
+  return m;
+}
+
+/** 小型ドローン: 円盤＋側面の羽＋赤い目 */
+function droneGeometry() {
+  return cached('drone', () => {
+    const parts = [];
+    const disc = new THREE.CylinderGeometry(3.6, 4.4, 1.5, 8);
+    parts.push(part(disc, '#3b4150'));
+    const top = new THREE.CylinderGeometry(1.8, 3.2, 1.3, 8);
+    top.translate(0, 1.3, 0);
+    parts.push(part(top, '#585f72'));
+    for (const sx of [-1, 1]) {
+      const fin = plate([[0, -1.6], [3.6, 0.4], [3.6, 1.6], [0, 1.6]].map(([x, z]) => [x * sx, z]), 0.3);
+      fin.translate(sx * 3.6, 0, 0);
+      parts.push(part(fin, '#b3201a'));
+    }
+    const ring = new THREE.TorusGeometry(5.3, 0.35, 5, 16);
+    ring.rotateX(Math.PI / 2);
+    parts.push(part(ring, '#202430'));
+    return mergeGeometries(parts, false);
+  });
+}
+
+export function createDrone() {
+  const g = new THREE.Group();
+  g.add(mesh(droneGeometry(), lambert()));
+  const eye = mesh(cached('eye', () => new THREE.SphereGeometry(1.3, 10, 8)), glowMaterial('#ff4a2a'));
+  eye.position.set(0, 0.2, 3.9);
+  g.add(eye);
+  return g;
+}
+
+export function createFighter() {
+  const g = new THREE.Group();
+  const body = mesh(jetGeometry('fighter'), jetMaterial());
+  body.userData.baseMat = jetMaterial();
+  g.add(body);
+  return g;
+}
+
+/** 地上砲台: 岩の台座＋ドーム＋2連砲身。砲身グループは自機を向く */
+export function createTurret() {
+  const g = new THREE.Group();
+  g.add(mesh(cached('turretBase', () => {
+    const parts = [];
+    const rock = new THREE.CylinderGeometry(6.5, 9, 34, 7);
+    rock.translate(0, -19, 0);
+    parts.push(part(rock, '#5d564c'));
+    const base = new THREE.CylinderGeometry(5, 5.8, 2.2, 10);
+    parts.push(part(base, '#3c4250'));
+    const dome = new THREE.SphereGeometry(4, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+    dome.translate(0, 1, 0);
+    parts.push(part(dome, '#596274'));
+    return mergeGeometries(parts, false);
+  }), lambert()));
+  const gun = new THREE.Group();
+  gun.position.set(0, 3, 0);
+  gun.add(mesh(cached('turretGun', () => {
+    const parts = [];
+    for (const sx of [-1, 1]) {
+      const barrel = new THREE.CylinderGeometry(0.45, 0.55, 6.5, 6);
+      barrel.rotateX(Math.PI / 2);
+      barrel.translate(sx * 1.2, 0, 3.6);
+      parts.push(part(barrel, '#23262e'));
+    }
+    const box = new THREE.BoxGeometry(3.8, 2.2, 3.2);
+    parts.push(part(box, '#b3201a'));
+    return mergeGeometries(parts, false);
+  }), lambert()));
+  g.add(gun);
+  g.userData.gun = gun;
+  return g;
+}
+
+/** 機雷: トゲ付きの球と点滅灯 */
+export function createMine() {
+  const g = new THREE.Group();
+  g.add(mesh(cached('mine', () => {
+    const parts = [part(new THREE.IcosahedronGeometry(3.4, 0), '#4b4438')];
+    const dirs = new THREE.IcosahedronGeometry(1, 0).attributes.position;
+    const seen = new Set();
+    for (let i = 0; i < dirs.count; i++) {
+      const v = new THREE.Vector3().fromBufferAttribute(dirs, i).normalize();
+      const k = v.toArray().map((n) => n.toFixed(2)).join();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const spike = new THREE.ConeGeometry(0.6, 2.6, 5);
+      spike.translate(0, 4, 0);
+      spike.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), v));
+      parts.push(part(spike, '#c9b27a'));
+    }
+    return mergeGeometries(parts, false);
+  }), lambert()));
+  const light = mesh(cached('mineLight', () => new THREE.SphereGeometry(1.1, 8, 6)), glowMaterial('#ff2a1a'));
+  light.position.set(0, 0, -3.2);
+  g.add(light);
+  g.userData.light = light;
+  return g;
+}
+
+/** 大型ガンシップ（中ボス） */
+export function createHeavy() {
+  const g = new THREE.Group();
+  g.add(mesh(cached('heavy', () => {
+    const parts = [];
+    const hull = new THREE.CylinderGeometry(4, 7, 34, 8);
+    hull.rotateX(Math.PI / 2);
+    parts.push(part(hull, '#454a56'));
+    const deck = new THREE.BoxGeometry(14, 4, 20);
+    deck.translate(0, 4, -2);
+    parts.push(part(deck, '#585e6c'));
+    const wing = plate([[0, -6], [24, 4], [24, 9], [0, 7], [-24, 9], [-24, 4]], 1.2);
+    parts.push(part(wing, '#3a3e48'));
+    for (const sx of [-1, 1]) {
+      const pod = new THREE.CylinderGeometry(2.6, 3.2, 12, 8);
+      pod.rotateX(Math.PI / 2);
+      pod.translate(sx * 17, -1, -6);
+      parts.push(part(pod, '#2a2d34'));
+      const stripe = new THREE.BoxGeometry(1.2, 0.4, 18);
+      stripe.translate(sx * 8, 0.8, -2);
+      parts.push(part(stripe, '#ff8a1e'));
+    }
+    const nose = new THREE.ConeGeometry(4, 8, 8);
+    nose.rotateX(Math.PI / 2);
+    nose.translate(0, 0, 21);
+    parts.push(part(nose, '#b3201a'));
+    return mergeGeometries(parts, false);
+  }), lambert()));
+  for (const sx of [-1, 1]) {
+    const glow = mesh(cached('heavyGlow', () => new THREE.CircleGeometry(2.4, 12)), glowMaterial('#ffb050'));
+    glow.position.set(sx * 17, -1, -12.1);
+    glow.rotation.y = Math.PI;
+    g.add(glow);
+  }
+  const eye = mesh(cached('heavyEye', () => new THREE.SphereGeometry(2.2, 12, 8)), glowMaterial('#ff4a2a'));
+  eye.position.set(0, 4.5, 8.5);
+  g.add(eye);
+  return g;
+}
+
+/** 浮遊要塞（ボス本体）。砲台とコアは別メッシュで部位ごとに描く */
+export function createBossBody() {
+  const g = new THREE.Group();
+  g.add(mesh(cached('bossBody', () => {
+    // 正面（+Z）が自機側。部位（砲台 z≈16、コア z≈20）が正面から突き出るよう、本体は少し奥に置く
+    const hull = [];
+    const deck = new THREE.CylinderGeometry(46, 40, 9, 6);
+    deck.rotateY(Math.PI / 6);
+    hull.push(part(deck, '#3d424e'));
+    const under = new THREE.CylinderGeometry(32, 12, 16, 6);
+    under.rotateY(Math.PI / 6);
+    under.translate(0, -12, 0);
+    hull.push(part(under, '#2b2f38'));
+    const tower = new THREE.CylinderGeometry(9, 14, 14, 6);
+    tower.translate(0, 11, -14);
+    hull.push(part(tower, '#4c5260'));
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const plateG = new THREE.BoxGeometry(18, 2, 6);
+      plateG.rotateY(-a + Math.PI / 2);
+      plateG.translate(Math.cos(a) * 38, 4.6, Math.sin(a) * 38);
+      hull.push(part(plateG, i % 2 ? '#b3201a' : '#ff8a1e'));
+    }
+    const body = mergeGeometries(hull, false);
+    body.translate(0, 0, -6);
+    body.scale(1, 1, 0.55);
+    const front = new THREE.BoxGeometry(56, 13, 4);
+    front.translate(0, -2, 13);
+    const g = mergeGeometries([body, part(front, '#343843')], false);
+    return g;
+  }), lambert()));
+  for (let i = 0; i < 3; i++) {
+    const glow = mesh(cached('bossGlow', () => new THREE.CircleGeometry(3.4, 12)), glowMaterial('#ffb050'));
+    glow.rotation.x = Math.PI / 2;
+    glow.position.set((i - 1) * 7, -20.2, -3.3);
+    g.add(glow);
+  }
+  return g;
+}
+
+export function createPod() {
+  const g = new THREE.Group();
+  g.add(mesh(cached('pod', () => {
+    const parts = [];
+    const ball = new THREE.SphereGeometry(5.5, 12, 8);
+    parts.push(part(ball, '#5a6070'));
+    const collar = new THREE.TorusGeometry(5.6, 0.9, 6, 14);
+    parts.push(part(collar, '#b3201a'));
+    for (const sx of [-1, 1]) {
+      const barrel = new THREE.CylinderGeometry(0.7, 0.9, 8, 6);
+      barrel.rotateX(Math.PI / 2);
+      barrel.translate(sx * 1.8, 0, 7);
+      parts.push(part(barrel, '#202329'));
+    }
+    return mergeGeometries(parts, false);
+  }), lambert()));
+  return g;
+}
+
+/** コア: 装甲が閉じている間は殻に覆われ、開くと赤く光る */
+export function createCore() {
+  const g = new THREE.Group();
+  const glowM = new THREE.MeshBasicMaterial({ color: '#ff3020', fog: false });
+  const core = mesh(cached('core', () => new THREE.IcosahedronGeometry(7.5, 2)), glowM);
+  g.add(core);
+  const shell = mesh(cached('coreShell', () => {
+    const parts = [];
+    for (let i = 0; i < 4; i++) {
+      const petal = new THREE.SphereGeometry(9.5, 12, 8, (i / 4) * Math.PI * 2 + 0.08, Math.PI / 2 - 0.16, 0, Math.PI);
+      parts.push(part(petal, i % 2 ? '#4f5564' : '#3d424e'));
+    }
+    return mergeGeometries(parts, false);
+  }), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  g.add(shell);
+  g.userData = { core, shell, glowM };
+  return g;
+}
+
+export function createRocket() {
+  const g = createMissileMesh();
+  g.scale.setScalar(2.2);
+  return g;
+}
+
+/** アイテム: 修理（緑・十字）とパワーアップ（橙・輪） */
+export function createItem(kind) {
+  const g = new THREE.Group();
+  const color = kind === 'repair' ? '#3dff8a' : '#ffae2a';
+  const shellM = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, fog: false });
+  g.add(new THREE.Mesh(cached('itemShell', () => new THREE.OctahedronGeometry(3.6, 0)), shellM));
+  if (kind === 'repair') {
+    const cross = new THREE.Mesh(cached('itemCross', () => {
+      const a = new THREE.BoxGeometry(4.6, 1.4, 1.4);
+      const b = new THREE.BoxGeometry(1.4, 4.6, 1.4);
+      return mergeGeometries([a, b], false);
+    }), glowMaterial('#ffffff'));
+    g.add(cross);
+  } else {
+    const ring = new THREE.Mesh(cached('itemRing', () => new THREE.TorusGeometry(5, 0.5, 6, 20)), glowMaterial('#fff2c0'));
+    g.add(ring);
+    g.userData.ring = ring;
+  }
+  return g;
+}
+
+function rocky(geo, seed, amount, top, color, topColor) {
+  const pos = geo.attributes.position;
+  // 同じ位置の頂点は同じだけずらす（面の継ぎ目が割れないように）
+  const hash = (x, y, z, k) => {
+    const h = Math.sin(Math.round(x * 10) * 12.9898 + Math.round(y * 10) * 78.233 + Math.round(z * 10) * 37.719 + seed * 4.1 + k * 19.3) * 43758.5453;
+    return h - Math.floor(h);
+  };
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const k = 1 + (hash(x, y, z, 1) - 0.5) * amount;
+    pos.setX(i, x * k);
+    pos.setZ(i, z * k);
+    pos.setY(i, y + (hash(x, y, z, 2) - 0.5) * amount * 4);
+  }
+  geo.computeVertexNormals();
+  const g = part(geo, color);
+  const col = g.attributes.color;
+  const c = new THREE.Color(topColor);
+  for (let i = 0; i < g.attributes.position.count; i++) {
+    if (g.attributes.position.getY(i) > top) col.setXYZ(i, c.r, c.g, c.b);
+  }
+  return g;
+}
+
+/** 障害物（レール座標系のローカル: x 右, y 上, z 後ろ） */
+export function createObstacle(o) {
+  const g = new THREE.Group();
+  if (o.type === 'pillar') {
+    const h = o.top + 60;
+    const geo = cached(`pillar:${o.r}:${o.top}`, () => {
+      const c = new THREE.CylinderGeometry(o.r * 0.8, o.r * 1.15, h, 9, 8);
+      c.translate(0, h / 2 - 60, 0);
+      return rocky(c, Math.round(o.r * 1000 + o.top), 0.22, o.top - 6, '#7a6e5e', '#4f7a3a');
+    });
+    g.add(mesh(geo, lambert()));
+  } else if (o.type === 'tower') {
+    const geo = cached(`tower:${o.w}:${o.top}`, () => {
+      const parts = [];
+      const body = new THREE.BoxGeometry(o.w, o.top + 10, o.d);
+      body.translate(0, (o.top + 10) / 2 - 10, 0);
+      parts.push(part(body, '#4a5160'));
+      for (let y = 12; y < o.top - 4; y += 18) {
+        const band = new THREE.BoxGeometry(o.w + 0.6, 1.6, o.d + 0.6);
+        band.translate(0, y, 0);
+        parts.push(part(band, '#ff8a1e'));
+      }
+      return mergeGeometries(parts, false);
+    });
+    g.add(mesh(geo, lambert()));
+    const light = mesh(cached('towerLight', () => new THREE.SphereGeometry(1.6, 8, 6)), glowMaterial('#ff3020'));
+    light.position.set(0, o.top + 1.5, 0);
+    g.add(light);
+  } else if (o.type === 'arch') {
+    const geo = cached(`arch:${o.y0}:${o.y1}`, () => {
+      const parts = [];
+      const beam = new THREE.BoxGeometry(200, o.y1 - o.y0, o.d, 10, 2, 1);
+      beam.translate(0, (o.y0 + o.y1) / 2, 0);
+      parts.push(rocky(beam, 7, 0.04, o.y1 + 0.5, '#8a7b66', '#8a7b66'));
+      for (const sx of [-1, 1]) {
+        const leg = new THREE.CylinderGeometry(9, 14, o.y1 + 40, 8, 4);
+        leg.translate(sx * 96, (o.y1 + 40) / 2 - 40, 0);
+        parts.push(rocky(leg, 11 + sx, 0.2, 999, '#7a6e5e', '#7a6e5e'));
+      }
+      return mergeGeometries(parts, false);
+    });
+    g.add(mesh(geo, lambert()));
+  } else if (o.type === 'gate') {
+    const geo = cached(`gate:${o.gx}:${o.gy}:${o.gw}:${o.gh}`, () => {
+      const parts = [];
+      const L = -100, R = 100, B = -10, T = 120;
+      const x0 = o.gx - o.gw / 2, x1 = o.gx + o.gw / 2, y0 = o.gy - o.gh / 2, y1 = o.gy + o.gh / 2;
+      const box = (ax, bx, ay, by, color) => {
+        const b = new THREE.BoxGeometry(bx - ax, by - ay, o.d);
+        b.translate((ax + bx) / 2, (ay + by) / 2, 0);
+        parts.push(part(b, color));
+      };
+      box(L, x0, B, T, '#3d434f');
+      box(x1, R, B, T, '#3d434f');
+      box(x0, x1, B, y0, '#464c5a');
+      box(x0, x1, y1, T, '#464c5a');
+      // 開口部への矢印のような縞
+      for (let y = 0; y < T; y += 22) {
+        box(L, x0 - 4, y, y + 4, '#c2711a');
+        box(x1 + 4, R, y, y + 4, '#c2711a');
+      }
+      return mergeGeometries(parts, false);
+    });
+    g.add(mesh(geo, lambert()));
+    const frame = mesh(cached(`gateFrame:${o.gw}:${o.gh}`, () => {
+      const t = 1.4;
+      const w = o.gw, h = o.gh;
+      const parts = [
+        new THREE.BoxGeometry(w + t * 2, t, 1).translate(0, h / 2 + t / 2, -o.d / 2 - 0.6),
+        new THREE.BoxGeometry(w + t * 2, t, 1).translate(0, -h / 2 - t / 2, -o.d / 2 - 0.6),
+        new THREE.BoxGeometry(t, h, 1).translate(w / 2 + t / 2, 0, -o.d / 2 - 0.6),
+        new THREE.BoxGeometry(t, h, 1).translate(-w / 2 - t / 2, 0, -o.d / 2 - 0.6),
+      ];
+      return mergeGeometries(parts, false);
+    }), glowMaterial('#4ff3ff'));
+    frame.position.set(o.gx, o.gy, 0);
+    g.add(frame);
+  }
+  return g;
 }

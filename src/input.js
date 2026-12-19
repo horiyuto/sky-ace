@@ -1,11 +1,12 @@
-// 入力: 傾き（DeviceOrientation）・仮想スティック・タッチボタン・キーボード
+// 入力: 仮想スティック・傾き（DeviceOrientation）・タッチボタン・キーボード
+// 出力は自機の移動方向 (x: 右が+, y: 上が+) と、射撃・ロックオン・ロール
 import { clamp } from './util.js';
 
 const DEG = Math.PI / 180;
 
 export const TILT = {
-  rollFull: 35 * DEG, // この傾きでロール最大
-  pitchFull: 25 * DEG, // 基準姿勢からこの角度でピッチ最大
+  rollFull: 28 * DEG, // この傾きで左右移動が最大
+  pitchFull: 22 * DEG, // 基準姿勢からこの角度で上下移動が最大
   deadzone: 3 * DEG,
 };
 
@@ -15,7 +16,7 @@ export function shapeAxis(angle, full, deadzone) {
   if (a <= deadzone) return 0;
   const v = clamp((a - deadzone) / (full - deadzone), 0, 1);
   // 中央付近を少し穏やかにして細かい照準をしやすくする
-  return Math.sign(angle) * (0.35 * v + 0.65 * v * v);
+  return Math.sign(angle) * (0.45 * v + 0.55 * v * v);
 }
 
 /**
@@ -35,7 +36,7 @@ export function gravityInScreen(beta, gamma, screenAngle) {
   };
 }
 
-/** 画面の傾きをロール角・ピッチ角(rad)に変換 */
+/** 画面の傾きを左右の傾き角・前後の傾き角(rad)に変換 */
 export function tiltAngles(beta, gamma, screenAngle) {
   const d = gravityInScreen(beta, gamma, screenAngle);
   const roll = Math.asin(clamp(d.x, -1, 1));
@@ -44,33 +45,51 @@ export function tiltAngles(beta, gamma, screenAngle) {
 }
 
 /**
- * 傾き → 操縦入力。neutralPitch は構えたときの基準角(rad)。
- * 画面の上側を奥へ倒す（pitch 増加）と機首下げ。invert で反転。
+ * 傾き → 移動。neutralPitch は構えたときの基準角(rad)。
+ * 右側を下げると右へ、画面の上側を奥へ倒すと下へ（機首を下げる感覚）。invert で上下反転。
  */
 export function tiltToControls(beta, gamma, screenAngle, neutralPitch, { invert = false } = {}) {
   const t = tiltAngles(beta, gamma, screenAngle);
-  const roll = shapeAxis(t.roll, TILT.rollFull, TILT.deadzone);
-  let pitch = shapeAxis(neutralPitch - t.pitch, TILT.pitchFull, TILT.deadzone);
-  if (invert) pitch = -pitch;
-  return { roll, pitch, rawPitch: t.pitch };
+  const x = shapeAxis(t.roll, TILT.rollFull, TILT.deadzone);
+  let y = shapeAxis(neutralPitch - t.pitch, TILT.pitchFull, TILT.deadzone);
+  if (invert) y = -y;
+  return { x, y, rawPitch: t.pitch };
 }
 
 /**
  * 仮想スティック: dx,dy は画面ピクセル（右・下が正）。
- * 既定はフライト標準（上に倒すと機首下げ）。invert で上=機首上げ。
+ * 既定は倒した方向へそのまま動く（上に倒すと上へ）。invert で上下反転。
  */
 export function stickToControls(dx, dy, radius, { invert = false } = {}) {
-  let x = dx / radius, y = dy / radius;
-  const len = Math.hypot(x, y);
-  if (len > 1) { x /= len; y /= len; }
+  let kx = dx / radius, ky = dy / radius;
+  const len = Math.hypot(kx, ky);
+  if (len > 1) { kx /= len; ky /= len; }
   const dz = 0.08;
-  const sx = Math.abs(x) < dz ? 0 : Math.sign(x) * (Math.abs(x) - dz) / (1 - dz);
-  const sy = Math.abs(y) < dz ? 0 : Math.sign(y) * (Math.abs(y) - dz) / (1 - dz);
-  const roll = Math.sign(sx) * (0.4 * Math.abs(sx) + 0.6 * sx * sx);
-  let pitch = Math.sign(sy) * (0.4 * Math.abs(sy) + 0.6 * sy * sy);
-  if (invert) pitch = -pitch;
-  return { roll, pitch, knobX: x, knobY: y };
+  const sx = Math.abs(kx) < dz ? 0 : Math.sign(kx) * (Math.abs(kx) - dz) / (1 - dz);
+  const sy = Math.abs(ky) < dz ? 0 : Math.sign(ky) * (Math.abs(ky) - dz) / (1 - dz);
+  const x = Math.sign(sx) * (0.55 * Math.abs(sx) + 0.45 * sx * sx);
+  let y = -Math.sign(sy) * (0.55 * Math.abs(sy) + 0.45 * sy * sy);
+  if (invert) y = -y;
+  return { x, y, knobX: kx, knobY: ky };
 }
+
+/** キーボードの押下状態 → 移動・射撃・ロックオン */
+export function keysToControls(keys, { invert = false } = {}) {
+  const has = (...codes) => codes.some((c) => keys.has(c));
+  let x = 0, y = 0;
+  if (has('ArrowLeft', 'KeyA')) x -= 1;
+  if (has('ArrowRight', 'KeyD')) x += 1;
+  if (has('ArrowUp', 'KeyW')) y += 1;
+  if (has('ArrowDown', 'KeyS')) y -= 1;
+  if (invert) y = -y;
+  return {
+    x, y,
+    fire: has('Space', 'KeyJ', 'KeyZ'),
+    lock: has('KeyF', 'KeyK', 'KeyX'),
+  };
+}
+
+const ROLL_KEYS = { ShiftLeft: 0, ShiftRight: 0, KeyL: 0, KeyC: 0, KeyQ: -1, KeyE: 1 };
 
 export function screenAngle() {
   if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number') {
@@ -81,27 +100,36 @@ export function screenAngle() {
 }
 
 const SETTINGS_KEY = 'sky-ace-settings';
+const QUALITY = ['low', 'auto', 'high'];
+const VOLUMES = ['off', 'low', 'normal', 'high'];
 
-export function loadSettings() {
+export function loadSettings(storage = () => localStorage) {
   const isTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
-  const def = { mode: 'stick', invert: false, quality: 'auto', sound: true, musicVolume: 'normal', assist: true, isTouch };
+  const def = { mode: 'stick', invert: false, autoFire: isTouch, quality: 'auto', sound: true, musicVolume: 'normal', isTouch };
   try {
-    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-    const musicVolume = ['off', 'low', 'normal', 'high'].includes(s?.musicVolume) ? s.musicVolume : def.musicVolume;
-    return { ...def, ...s, musicVolume, isTouch };
+    const s = JSON.parse(storage().getItem(SETTINGS_KEY) || '{}') || {};
+    return {
+      mode: s.mode === 'tilt' ? 'tilt' : 'stick',
+      invert: typeof s.invert === 'boolean' ? s.invert : def.invert,
+      autoFire: typeof s.autoFire === 'boolean' ? s.autoFire : def.autoFire,
+      quality: QUALITY.includes(s.quality) ? s.quality : def.quality,
+      sound: typeof s.sound === 'boolean' ? s.sound : def.sound,
+      musicVolume: VOLUMES.includes(s.musicVolume) ? s.musicVolume : def.musicVolume,
+      isTouch,
+    };
   } catch {
     return def;
   }
 }
 
-export function saveSettings(s) {
+export function saveSettings(s, storage = () => localStorage) {
   try {
     const { isTouch, ...rest } = s;
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(rest));
+    storage().setItem(SETTINGS_KEY, JSON.stringify(rest));
   } catch { /* 保存できない環境では無視 */ }
 }
 
-/** DOM の入力をまとめて操縦入力にする */
+/** DOM の入力をまとめて操作入力にする */
 export class InputManager {
   constructor({ root, stickZone, stickBase, stickKnob, buttons, settings }) {
     this.root = root;
@@ -111,8 +139,9 @@ export class InputManager {
     this.stickZone = stickZone;
     this.stickBase = stickBase;
     this.stickKnob = stickKnob;
-    this.hold = { gun: false, boost: false, brake: false };
-    this.oneShot = { missile: false, target: false, camera: false, pause: false };
+    this.hold = { shot: false, lock: false };
+    this.oneShot = { roll: false, pause: false };
+    this.rollDir = 0;
     this.orient = null; // { beta, gamma }
     this.neutralPitch = 40 * DEG;
     this.tiltEnabled = false;
@@ -126,9 +155,10 @@ export class InputManager {
       if (e.repeat) return;
       this.keys.add(e.code);
       if (!this.enabled) return;
-      if (e.code === 'KeyF' || e.code === 'Enter') this.oneShot.missile = true;
-      if (e.code === 'KeyR') this.oneShot.target = true;
-      if (e.code === 'KeyC') this.oneShot.camera = true;
+      if (e.code in ROLL_KEYS) {
+        this.oneShot.roll = true;
+        this.rollDir = ROLL_KEYS[e.code];
+      }
       if (e.code === 'Escape' || e.code === 'KeyP') this.oneShot.pause = true;
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
     });
@@ -174,7 +204,10 @@ export class InputManager {
         e.preventDefault();
         el.classList.add('active');
         if (isHold) this.hold[name] = true;
-        else this.oneShot[name] = true;
+        else {
+          this.oneShot[name] = true;
+          if (name === 'roll') this.rollDir = 0;
+        }
         try { el.setPointerCapture(e.pointerId); } catch { /* noop */ }
       };
       const up = (e) => {
@@ -224,7 +257,7 @@ export class InputManager {
   }
 
   stickRadius() {
-    return Math.max(46, Math.min(80, Math.min(window.innerWidth, window.innerHeight) * 0.16));
+    return Math.max(44, Math.min(76, Math.min(window.innerWidth, window.innerHeight) * 0.15));
   }
 
   /** iOS 13+ はユーザー操作の中で許可を求める必要がある */
@@ -261,38 +294,28 @@ export class InputManager {
     return v;
   }
 
-  /** 操縦入力（stepFlight 形式） */
+  /** 操作入力（Game.step 形式）。ロールの押下はここで消費する */
   read() {
-    const k = this.keys;
-    let pitch = 0, roll = 0, yaw = 0;
-    const inv = this.settings.invert ? -1 : 1;
-    // キーボード: ↑/W で機首下げ（スティックを前に倒す）
-    if (k.has('ArrowUp') || k.has('KeyW')) pitch -= inv;
-    if (k.has('ArrowDown') || k.has('KeyS')) pitch += inv;
-    if (k.has('ArrowLeft') || k.has('KeyA')) roll -= 1;
-    if (k.has('ArrowRight') || k.has('KeyD')) roll += 1;
-    if (k.has('KeyQ')) yaw -= 1;
-    if (k.has('KeyE')) yaw += 1;
-
+    const opts = { invert: this.settings.invert };
+    const kb = keysToControls(this.keys, opts);
+    let { x, y } = kb;
     if (this.settings.mode === 'stick' && this.stick.id !== null) {
-      const s = stickToControls(this.stick.dx, this.stick.dy, this.stickRadius(), { invert: this.settings.invert });
-      // 画面下（dy>0）に引くと機首上げ
-      pitch += s.pitch;
-      roll += s.roll;
+      const s = stickToControls(this.stick.dx, this.stick.dy, this.stickRadius(), opts);
+      x += s.x;
+      y += s.y;
     } else if (this.settings.mode === 'tilt' && this.orient) {
-      const t = tiltToControls(this.orient.beta, this.orient.gamma, screenAngle(), this.neutralPitch, { invert: this.settings.invert });
-      pitch += t.pitch;
-      roll += t.roll;
+      const t = tiltToControls(this.orient.beta, this.orient.gamma, screenAngle(), this.neutralPitch, opts);
+      x += t.x;
+      y += t.y;
     }
-    const kbRoll = k.has('ArrowLeft') || k.has('KeyA') || k.has('ArrowRight') || k.has('KeyD');
+    const roll = this.consume('roll');
     return {
-      pitch: clamp(pitch, -1, 1),
-      roll: clamp(roll, -1, 1),
-      yaw: clamp(yaw, -1, 1),
-      gun: this.hold.gun || k.has('Space'),
-      boost: this.hold.boost || k.has('ShiftLeft') || k.has('ShiftRight'),
-      brake: this.hold.brake || k.has('ControlLeft') || k.has('ControlRight') || k.has('KeyX'),
-      assist: this.settings.assist && !kbRoll,
+      x: clamp(x, -1, 1),
+      y: clamp(y, -1, 1),
+      fire: this.hold.shot || kb.fire || this.settings.autoFire,
+      lock: this.hold.lock || kb.lock,
+      roll,
+      rollDir: roll ? this.rollDir : 0,
     };
   }
 }

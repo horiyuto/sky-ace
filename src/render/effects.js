@@ -15,7 +15,8 @@ const vert = /* glsl */ `
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
     gl_PointSize = clamp(size * scale / max(-mv.z, 0.1), 1.0, 384.0);
-    vAlpha = alpha;
+    // カメラ直前の粒子は画面を覆うので薄くする
+    vAlpha = alpha * smoothstep(8.0, 30.0, -mv.z);
     vColor = color;
     vFog = smoothstep(fogNear, fogFar, -mv.z);
   }`;
@@ -202,14 +203,15 @@ export class Effects {
       this.fire.emit(pos.x, pos.y, pos.z, vx, vy, vz, rnd(0.5, 1.2), 10 * size, rnd(35, 60) * size,
         1.0, 0.45 + hot * 0.4, 0.12 + hot * 0.2, 1.0, 2.2, 0);
     }
-    const m = Math.round((this.low ? 8 : 16) * Math.min(size, 2));
+    // 煙は短め・薄め（前方に残って次の敵が見えなくならないように）
+    const m = Math.round((this.low ? 5 : 9) * Math.min(size, 2));
     for (let i = 0; i < m; i++) {
-      const sp = rnd(5, 30) * size;
+      const sp = rnd(8, 30) * size;
       const th = Math.random() * Math.PI * 2;
-      const g = rnd(0.12, 0.25);
+      const g = rnd(0.22, 0.35);
       this.smoke.emit(pos.x + rnd(-6, 6), pos.y + rnd(-6, 6), pos.z + rnd(-6, 6),
         Math.cos(th) * sp, rnd(-5, 15) * size + (ground ? 15 : 0), Math.sin(th) * sp,
-        rnd(3, 5.5) * (ground ? 1.6 : 1), 18 * size, rnd(70, 120) * size, g, g, g * 1.05, 0.75, 0.6, ground ? 6 : 2);
+        rnd(0.9, 1.7) * (ground ? 1.6 : 1), 12 * size, rnd(30, 50) * size, g, g, g * 1.05, 0.45, 0.8, ground ? 6 : 2);
     }
     this.flashAt(pos, 3.5 * Math.min(size, 1.5));
   }
