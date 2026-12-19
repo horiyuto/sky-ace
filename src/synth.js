@@ -33,8 +33,12 @@ export class VoiceBus {
   }
 }
 
+/**
+ * 単音。filter: { from, to, q, type, time } を渡すと、カットオフを from→to に動かすフィルターを通す
+ * （ベースやシンセの「ビュン」と鳴る立ち上がりに使う）。
+ */
 export function tone(bus, {
-  at = bus.ctx.currentTime, hz, endHz = hz, dur, gain, type = 'triangle', attack = 0.008, hold = 0, pan = 0,
+  at = bus.ctx.currentTime, hz, endHz = hz, dur, gain, type = 'triangle', attack = 0.008, hold = 0, pan = 0, filter = null,
 }) {
   const { ctx } = bus;
   const o = ctx.createOscillator();
@@ -42,7 +46,18 @@ export function tone(bus, {
   o.type = type;
   o.frequency.setValueAtTime(hz, at);
   if (endHz !== hz) o.frequency.exponentialRampToValueAtTime(endHz, at + dur);
-  o.connect(g);
+  if (filter) {
+    const f = ctx.createBiquadFilter();
+    f.type = filter.type || 'lowpass';
+    f.Q.value = filter.q ?? 1;
+    f.frequency.setValueAtTime(filter.from, at);
+    if (filter.to !== undefined && filter.to !== filter.from) {
+      f.frequency.exponentialRampToValueAtTime(filter.to, at + (filter.time ?? dur));
+    }
+    o.connect(f).connect(g);
+  } else {
+    o.connect(g);
+  }
   g.gain.setValueAtTime(0.0001, at);
   g.gain.exponentialRampToValueAtTime(gain, at + attack);
   if (hold) g.gain.setValueAtTime(gain, at + attack + hold);

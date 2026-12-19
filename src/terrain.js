@@ -1,64 +1,63 @@
-// 地形: 島と山脈のハイトマップ。描画と当たり判定で同じグリッドを共有する
+// 地形: レール座標 (s, x) の高さ。区間（海・峡谷・基地）ごとの形をなめらかにつなぐ。
+// 自機の通り道（|x| が小さい範囲）は常に低く保ち、地形は景色として流れていく。
 import { mulberry32, smoothstep } from './util.js';
 import { createNoise2D, fbm } from './noise.js';
 
-export const TERRAIN_SIZE = 32000;
-export const SEA_FLOOR = -300;
+export const BLEND = 600;
 
-export function createTerrain({ seed = 7, segments = 200 } = {}) {
-  const rand = mulberry32(seed);
+export function createStageTerrain(stage, { seed = 7 } = {}) {
+  const rand = mulberry32(seed + stage.id * 101);
   const n1 = createNoise2D(rand);
   const n2 = createNoise2D(rand);
   const n3 = createNoise2D(rand);
+  const zones = stage.terrain;
 
-  function sample(x, z) {
-    const r = Math.hypot(x, z);
-    const coast = 10500 + n2(x / 6000, z / 6000) * 4000;
-    const land = smoothstep(coast + 2200, coast - 1800, r);
-    let ridged = 0, amp = 1, norm = 0, f = 1 / 7500;
-    for (let o = 0; o < 5; o++) {
-      let v = 1 - Math.abs(n1(x * f + 13.1, z * f - 7.7));
-      v *= v;
-      ridged += v * amp;
+  function ridged(s, x) {
+    let v = 0, amp = 1, norm = 0, f = 1 / 900;
+    for (let o = 0; o < 4; o++) {
+      let r = 1 - Math.abs(n1(s * f + 5.3, x * f - 2.1));
+      r *= r;
+      v += r * amp;
       norm += amp;
       amp *= 0.5;
-      f *= 2.1;
+      f *= 2.05;
     }
-    ridged /= norm;
-    const hills = fbm(n3, x / 2600, z / 2600, 3) * 0.5 + 0.5;
-    // 中央付近を南北に走る谷（低空で抜けられる峡谷）
-    const valley = 1 - 0.75 * Math.exp(-Math.pow((x + n2(z / 3000, 3.3) * 1500) / 1400, 2));
-    const mountain = Math.pow(ridged, 1.6) * 2100 * land * valley;
-    return land * (mountain + hills * 260 + 40) - (1 - land) * 320;
+    return v / norm;
   }
 
-  const n = segments + 1;
-  const cell = TERRAIN_SIZE / segments;
-  const half = TERRAIN_SIZE / 2;
-  const heights = new Float32Array(n * n);
-  let maxHeight = -Infinity;
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const h = sample(-half + i * cell, -half + j * cell);
-      heights[j * n + i] = h;
-      if (h > maxHeight) maxHeight = h;
+  function zoneHeight(z, s, x) {
+    const ax = Math.abs(x);
+    switch (z.type) {
+      case 'canyon': {
+        const w = z.width + n2(s / 700, 1.7) * 32;
+        const wall = smoothstep(w, w + 70, ax);
+        const bank = smoothstep(w - 55, w, ax) * 9;
+        return -6 + bank + wall * (170 + ridged(s, x) * 280 + n3(s / 300, x / 300) * 30) + smoothstep(w + 400, w + 1200, ax) * 160;
+      }
+      case 'base': {
+        const w = z.width + n2(s / 900, 4.1) * 50;
+        const ground = 7 + n3(s / 260, x / 260) * 1.2;
+        const wall = smoothstep(w, w + 140, ax);
+        return ground + wall * (120 + ridged(s, x) * 200);
+      }
+      default: {
+        const islands = fbm(n3, s / 1100, x / 1100, 4) * 0.5 + 0.5;
+        const reach = smoothstep(420, 1150, ax);
+        return -45 + reach * (40 + Math.pow(islands, 1.6) * 520 + ridged(s, x) * 120);
+      }
     }
   }
 
-  function heightAt(x, z) {
-    const gx = (x + half) / cell;
-    const gz = (z + half) / cell;
-    if (!(gx >= 0 && gz >= 0 && gx < segments && gz < segments)) return SEA_FLOOR;
-    const i = Math.floor(gx), j = Math.floor(gz);
-    const fx = gx - i, fz = gz - j;
-    const h00 = heights[j * n + i], h10 = heights[j * n + i + 1];
-    const h01 = heights[(j + 1) * n + i], h11 = heights[(j + 1) * n + i + 1];
-    if (fx + fz <= 1) return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
-    return h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
+  function heightAt(s, x) {
+    let i = 0;
+    while (i + 1 < zones.length && zones[i + 1].from <= s + BLEND / 2) i++;
+    const z = zones[i];
+    const h = zoneHeight(z, s, x);
+    if (i === 0) return h;
+    const t = smoothstep(z.from - BLEND / 2, z.from + BLEND / 2, s);
+    if (t >= 1) return h;
+    return zoneHeight(zones[i - 1], s, x) * (1 - t) + h * t;
   }
 
-  // 海面を含めた「ぶつかる高さ」
-  const groundAt = (x, z) => Math.max(0, heightAt(x, z));
-
-  return { size: TERRAIN_SIZE, segments, cell, heights, maxHeight, heightAt, groundAt };
+  return { heightAt, zones };
 }

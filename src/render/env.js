@@ -1,6 +1,6 @@
 // 描画環境: 空・太陽・霧・地形・海・雲（すべてプロシージャル生成）
 import * as THREE from 'three';
-import { mulberry32, clamp, smoothstep } from '../util.js';
+import { mulberry32, clamp } from '../util.js';
 import { createNoise2D, fbm } from '../noise.js';
 
 export const SUN_DIR = new THREE.Vector3(-0.45, 0.36, -0.82).normalize();
@@ -86,8 +86,13 @@ export function createSky() {
   return mesh;
 }
 
-export function setDaylight({ scene, lights, sky, clouds }, dusk) {
+export function setDaylight({ scene, lights, sky, clouds, sea }, dusk) {
   const u = sky.material.uniforms;
+  if (sea) {
+    sea.material.uniforms.deep.value.set(dusk ? '#1b2547' : '#0b3a5e');
+    // 夕方は空の橙が強いので、映り込みを控えめにして水面を締める
+    sea.material.uniforms.skyReflect.value = dusk ? 0.45 : 1;
+  }
   u.sunDir.value.copy(dusk ? DUSK_DIR : SUN_DIR);
   u.zenith.value.set(dusk ? '#282452' : '#074caa');
   u.horizon.value.set(dusk ? '#ff9562' : '#a8deff');
@@ -99,6 +104,7 @@ export function setDaylight({ scene, lights, sky, clouds }, dusk) {
   lights.sun.position.copy(u.sunDir.value).multiplyScalar(1000);
   lights.sun.color.set(dusk ? '#ffab6e' : '#fff3dd');
   lights.hemi.color.set(dusk ? '#a69edb' : '#cfe3ff');
+  if (lights.fill) lights.fill.color.set(dusk ? '#c7a6d8' : '#dfe9ff');
 }
 
 export function createLights(scene) {
@@ -108,110 +114,12 @@ export function createLights(scene) {
   sun.position.copy(SUN_DIR).multiplyScalar(1000);
   scene.add(sun);
   scene.add(sun.target);
-  return { hemi, sun };
-}
-
-function detailTexture() {
-  const rand = mulberry32(11);
-  const tex = canvasTexture(256, (ctx, s) => {
-    const img = ctx.createImageData(s, s);
-    const n = createNoise2D(rand);
-    for (let y = 0; y < s; y++) {
-      for (let x = 0; x < s; x++) {
-        // タイル可能にするため周期的にサンプル
-        const u = x / s, v = y / s;
-        const a = Math.cos(u * Math.PI * 2), b = Math.sin(u * Math.PI * 2);
-        const c = Math.cos(v * Math.PI * 2), d = Math.sin(v * Math.PI * 2);
-        let val = n(a * 2 + c * 1.3, b * 2 + d * 1.3) * 0.5 + n(a * 6 + d * 5, b * 6 + c * 5) * 0.3 + (rand() - 0.5) * 0.25;
-        val = 0.86 + val * 0.22;
-        const i = (y * s + x) * 4;
-        const g = clamp(val, 0, 1) * 255;
-        img.data[i] = g; img.data[i + 1] = g; img.data[i + 2] = g; img.data[i + 3] = 255;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-  });
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-const C = (hex) => new THREE.Color(hex);
-const PALETTE = {
-  sand: C('#cdbd8c'),
-  shallow: C('#9a8b62'),
-  grass: C('#5f7f37'),
-  forest: C('#34502a'),
-  dry: C('#8a8450'),
-  rock: C('#6f675c'),
-  highRock: C('#857f78'),
-  snow: C('#f1f4f8'),
-};
-
-export function createTerrainMesh(terrain, anisotropy = 4) {
-  const { segments, cell, heights, size } = terrain;
-  const n = segments + 1;
-  const half = size / 2;
-  const pos = new Float32Array(n * n * 3);
-  const uv = new Float32Array(n * n * 2);
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const k = j * n + i;
-      pos[k * 3] = -half + i * cell;
-      pos[k * 3 + 1] = heights[k];
-      pos[k * 3 + 2] = -half + j * cell;
-      uv[k * 2] = i * 0.5;
-      uv[k * 2 + 1] = j * 0.5;
-    }
-  }
-  // heightAt と同じ三角形分割: (a,c,b) と (b,c,d)
-  const idx = new Uint32Array(segments * segments * 6);
-  let t = 0;
-  for (let j = 0; j < segments; j++) {
-    for (let i = 0; i < segments; i++) {
-      const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-      idx[t++] = a; idx[t++] = c; idx[t++] = b;
-      idx[t++] = b; idx[t++] = c; idx[t++] = d;
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  geo.setIndex(new THREE.BufferAttribute(idx, 1));
-  geo.computeVertexNormals();
-
-  const nrm = geo.attributes.normal.array;
-  const col = new Float32Array(n * n * 3);
-  const rand = mulberry32(5);
-  const nz = createNoise2D(rand);
-  const tmp = new THREE.Color();
-  for (let k = 0; k < n * n; k++) {
-    const h = heights[k];
-    const x = pos[k * 3], z = pos[k * 3 + 2];
-    const up = nrm[k * 3 + 1];
-    const v = nz(x / 1800, z / 1800);
-    if (h < 0) {
-      tmp.copy(PALETTE.shallow).lerp(PALETTE.sand, smoothstep(-60, 0, h));
-    } else if (h < 22 + v * 10) {
-      tmp.copy(PALETTE.sand);
-    } else {
-      tmp.copy(PALETTE.grass).lerp(PALETTE.forest, smoothstep(-0.25, 0.45, v));
-      tmp.lerp(PALETTE.dry, smoothstep(0.35, 0.8, nz(x / 900 + 40, z / 900)) * 0.6);
-      tmp.lerp(PALETTE.rock, smoothstep(0.9, 0.72, up));
-      tmp.lerp(PALETTE.highRock, smoothstep(950, 1400, h + v * 150));
-      const snow = smoothstep(1500, 1700, h + v * 180) * smoothstep(0.62, 0.8, up);
-      tmp.lerp(PALETTE.snow, snow);
-    }
-    col[k * 3] = tmp.r; col[k * 3 + 1] = tmp.g; col[k * 3 + 2] = tmp.b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  geo.computeBoundingSphere();
-
-  const map = detailTexture();
-  map.anisotropy = anisotropy;
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.matrixAutoUpdate = false;
-  return mesh;
+  // 後ろ上からの補助光（太陽が正面にあっても敵や障害物が真っ黒にならないように）
+  const fill = new THREE.DirectionalLight('#dfe9ff', 1.1);
+  fill.position.set(250, 600, 900);
+  scene.add(fill);
+  scene.add(fill.target);
+  return { hemi, sun, fill };
 }
 
 function waveNormalTexture() {
@@ -250,27 +158,90 @@ function waveNormalTexture() {
   return tex;
 }
 
-export function createSea(anisotropy = 4) {
+/**
+ * 海面: 3つの大きさの波を重ね、見る角度で空の映り込みと水の色を混ぜる。
+ * 遠くでは波を弱めて、細かい波のちらつき（白いノイズ）を抑える。
+ */
+export function createSea(anisotropy = 4, sky = null) {
   const geo = new THREE.PlaneGeometry(240000, 240000, 1, 1);
   geo.rotateX(-Math.PI / 2);
   const normalMap = waveNormalTexture();
-  normalMap.repeat.set(1600, 1600);
   normalMap.anisotropy = anisotropy;
-  const mat = new THREE.MeshPhongMaterial({
-    color: '#16466b',
-    specular: '#d8e6f2',
-    shininess: 120,
-    normalMap,
-    normalScale: new THREE.Vector2(0.45, 0.45),
+  normalMap.generateMipmaps = true;
+  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+  const su = sky ? sky.material.uniforms : null;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      normalMap: { value: normalMap },
+      time: { value: 0 },
+      sunDir: su ? su.sunDir : { value: SUN_DIR.clone() },
+      sunColor: su ? su.sunColor : { value: new THREE.Color('#fff1d6') },
+      zenith: su ? su.zenith : { value: new THREE.Color('#074caa') },
+      horizon: su ? su.horizon : { value: new THREE.Color('#a8deff') },
+      deep: { value: new THREE.Color('#0b3a5e') },
+      skyReflect: { value: 1 },
+    },
+    vertexShader: /* glsl */ `
+      #include <fog_pars_vertex>
+      varying vec3 vWorld;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        vec4 mvPosition = viewMatrix * wp;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D normalMap;
+      uniform float time;
+      uniform vec3 sunDir, sunColor, zenith, horizon, deep;
+      uniform float skyReflect;
+      varying vec3 vWorld;
+      #include <fog_pars_fragment>
+      vec2 slopeAt(vec2 uv) {
+        return texture2D(normalMap, uv).xy * 2.0 - 1.0;
+      }
+      void main() {
+        vec3 toEye = cameraPosition - vWorld;
+        float dist = length(toEye);
+        vec3 V = toEye / dist;
+        vec2 p = vWorld.xz;
+        vec2 slope = slopeAt(p / 610.0 + vec2(time * 0.0030, -time * 0.0042)) * 0.2
+                   + slopeAt(p / 150.0 + vec2(time * 0.0105, time * 0.0060)) * 0.16
+                   + slopeAt(p / 43.0 + vec2(-time * 0.0190, time * 0.0120)) * 0.1;
+        // 遠くでは細かい波を弱める（ちらつき防止）
+        float fade = 1.0 - smoothstep(150.0, 1800.0, dist);
+        slope *= 0.22 + 0.78 * fade;
+        vec3 N = normalize(vec3(slope.x, 1.0, slope.y));
+        // 映り込みの強さはほぼ平らな水面として決める（波ごとに白黒が反転してざらつくのを防ぐ）
+        float cosT = clamp(V.y + (slope.x * V.x + slope.y * V.z) * 0.15, 0.0, 1.0);
+        float fres = (0.03 + 0.5 * pow(1.0 - cosT, 5.0)) * skyReflect;
+        vec3 R = reflect(-V, N);
+        // 空の映り込みは波を弱めた法線で（夕方の橙と紫が細かく入り混じってざらつかないように）
+        vec3 Rs = reflect(-V, normalize(vec3(slope.x * 0.45, 1.0, slope.y * 0.45)));
+        vec3 sky = mix(horizon * 0.85, zenith, smoothstep(-0.02, 0.4, Rs.y));
+        // 水の色: 波の斜面で少し明るさを変える
+        float crest = clamp((1.0 - N.y) * 40.0, 0.0, 1.0);
+        vec3 water = deep * (0.9 + 0.5 * crest) + vec3(0.0, 0.025, 0.03) * crest;
+        vec3 col = mix(water, sky * 0.8, fres);
+        // 太陽のきらめき（鋭い芯と柔らかい広がり）
+        float rs = max(dot(R, sunDir), 0.0);
+        col += sunColor * (pow(rs, 900.0) * 9.0 + pow(rs, 140.0) * 0.18) * (0.35 + 0.65 * fade);
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        #include <fog_fragment>
+      }`,
+    fog: true,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.renderOrder = -1;
   mesh.update = (t) => {
-    normalMap.offset.set(t * 0.012, t * 0.007);
+    mat.uniforms.time.value = t;
   };
   return mesh;
 }
-
 function cloudTexture() {
   const rand = mulberry32(3);
   return canvasTexture(128, (ctx, s) => {
@@ -290,7 +261,10 @@ function cloudTexture() {
   });
 }
 
-export function createClouds({ count = 520, seed = 9, fogNear = 6000, fogFar = 26000 } = {}) {
+/**
+ * 雲。place(rand) で雲のかたまりの中心 { x, y, z, spread, size } を決める（省略時は広い範囲の高い雲）。
+ */
+export function createClouds({ count = 520, seed = 9, fogNear = 6000, fogFar = 26000, place = null } = {}) {
   const rand = mulberry32(seed);
   const base = new THREE.PlaneGeometry(1, 1);
   const geo = new THREE.InstancedBufferGeometry();
@@ -300,16 +274,18 @@ export function createClouds({ count = 520, seed = 9, fogNear = 6000, fogFar = 2
   const offs = [], scales = [], shades = [];
   let placed = 0;
   while (placed < count) {
-    const cx = (rand() - 0.5) * 34000, cz = (rand() - 0.5) * 34000;
-    const cy = 1700 + rand() * 2300;
+    const c = place ? place(rand) : {
+      x: (rand() - 0.5) * 34000, z: (rand() - 0.5) * 34000, y: 1700 + rand() * 2300, spread: 500 + rand() * 900, size: 1,
+    };
     const puffs = 6 + Math.floor(rand() * 12);
-    const spread = 500 + rand() * 900;
+    const spread = c.spread;
+    const size = c.size ?? 1;
     for (let i = 0; i < puffs && placed < count; i++, placed++) {
       const dx = (rand() - 0.5) * spread * 2, dz = (rand() - 0.5) * spread;
-      const dy = (rand() - 0.3) * 430;
-      offs.push(cx + dx, cy + dy, cz + dz);
-      scales.push(620 + rand() * 780);
-      shades.push(clamp(0.78 + (dy + 60) / 400, 0.72, 1.05));
+      const dy = (rand() - 0.3) * 430 * size;
+      offs.push(c.x + dx, c.y + dy, c.z + dz);
+      scales.push((620 + rand() * 780) * size);
+      shades.push(clamp(0.78 + (dy / size + 60) / 400, 0.72, 1.05));
     }
   }
   geo.setAttribute('offset', new THREE.InstancedBufferAttribute(new Float32Array(offs), 3));
